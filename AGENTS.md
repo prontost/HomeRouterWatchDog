@@ -268,6 +268,9 @@ HomeRouterWatchDog/
 ├── build.gradle.kts, settings.gradle.kts, gradle.properties
 ├── scripts/build.ps1               # сборка и тесты (Windows)
 ├── apk/HomeRouterWatchDog-debug.apk # копия собранного APK
+├── sessions/
+│   ├── README.md                   # как импортировать сессию и что вычищено
+│   └── HomeRouterWatchDog-session.json # экспорт сессии OpenCode (opencode session import)
 └── app/
     ├── build.gradle.kts
     └── src/

@@ -28,6 +28,7 @@ APK: `apk\HomeRouterWatchDog-debug.apk` (debug-сборка). Подробнос
 
 - [`AGENTS.md`](AGENTS.md) — зачем создан проект, как создавался, что сделано, архитектура ПО, железо и инфраструктура, планы развития.
 - [`ProjectPromtsLegend.MD`](ProjectPromtsLegend.MD) — дословная история промптов автора.
+- [`sessions/README.md`](sessions/README.md) — сохранённая сессия OpenCode в импортируемом формате (`opencode session import`).
 
 ## Безопасность
 
