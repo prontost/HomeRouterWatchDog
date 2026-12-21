@@ -29,9 +29,9 @@ android {
         applicationId = "ru.pront.routercontrol"
         minSdk = 26
         targetSdk = 34
-        // Версия 2.0.0 — архитектурный рефакторинг (профили, драйверы, Room, Keystore).
-        versionCode = 2
-        versionName = "2.0.0"
+        // Версия 2.0.1 — автоподстановка SSID текущей сети и исправление разрешений Wi-Fi.
+        versionCode = 3
+        versionName = "2.0.1"
 
         // Поле доступно только в debug-сборке через BuildConfig.DEBUG; адрес зонда
         // подставляется при сборке, чтобы не хранить инфраструктурные адреса в коде.

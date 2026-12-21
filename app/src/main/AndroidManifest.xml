@@ -7,7 +7,11 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <!-- Нужны только для показа списка ближайших Wi-Fi сетей в настройках (так требует Android). -->
+    <!-- Нужны для чтения SSID текущей сети и списка ближайших Wi-Fi сетей.
+         На Android 13+ для чтения Wi-Fi-информации нужен NEARBY_WIFI_DEVICES, а для сканирования
+         по-прежнему ACCESS_FINE_LOCATION (см. документацию Android Wi-Fi permissions). -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 

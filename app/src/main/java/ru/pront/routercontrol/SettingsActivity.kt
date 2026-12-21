@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.data.db.RouterProfile
+import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.data.secrets.RouterCredentials
 import ru.pront.routercontrol.databinding.ActivitySettingsBinding
 import ru.pront.routercontrol.wifi.WifiAutoConnect
@@ -63,17 +64,44 @@ class SettingsActivity : AppCompatActivity() {
     /** id карточки, поля которой сейчас редактируются. */
     private var selectedProfileId: Long = 0L
 
-    /** Запрос разрешений геолокации для сканирования Wi-Fi; после выдачи запускает скан. */
-    private val locationPermissionLauncher = registerForActivityResult(
+    /** Действие, которое нужно выполнить после выдачи разрешений Wi-Fi. */
+    private enum class WifiPermissionAction { FILL_CURRENT, SCAN }
+
+    /** Отложенное действие после системного запроса разрешений. */
+    private var pendingWifiAction: WifiPermissionAction? = null
+
+    /**
+     * Запрос разрешений для чтения текущего SSID и сканирования сетей.
+     * На Android 13+ запрашиваем NEARBY_WIFI_DEVICES вместе с геолокацией: первое нужно
+     * для Wi-Fi API (SSID/предложения), второе — для startScan/getScanResults.
+     */
+    private val wifiPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        if (hasFineLocation()) {
-            startWifiScan()
-        } else {
-            updateScanStatus(
-                "Разрешение на геолокацию не выдано. Без него Android не показывает список Wi-Fi сетей — " +
-                    "введите имя сети вручную."
-            )
+        val action = pendingWifiAction
+        pendingWifiAction = null
+        when (action) {
+            WifiPermissionAction.FILL_CURRENT -> {
+                if (hasSsidPermission()) {
+                    fillCurrentSsid()
+                } else {
+                    updateScanStatus(
+                        "Не выдано разрешение на доступ к Wi-Fi. Без него Android не показывает имя " +
+                            "текущей сети — введите имя сети вручную."
+                    )
+                }
+            }
+            WifiPermissionAction.SCAN -> {
+                if (hasScanPermissions()) {
+                    startWifiScan()
+                } else {
+                    updateScanStatus(
+                        "Не выданы разрешения на геолокацию и/или доступ к устройствам поблизости. " +
+                            "Без них Android не показывает список Wi-Fi сетей — введите имя сети вручную."
+                    )
+                }
+            }
+            null -> Unit
         }
     }
 
@@ -82,11 +110,20 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        ProbeLogger.event("settings_open", mapOf("sdk" to Build.VERSION.SDK_INT))
 
         // Подключаем выпадающие списки SSID и карточек роутеров.
         binding.etWifiSsid.setAdapter(ssidAdapter)
         binding.etWifiSsid.setOnClickListener {
-            if (ssidAdapter.count > 0) binding.etWifiSsid.showDropDown()
+            // Если поле пустое — сначала подставляем сеть, к которой телефон подключён сейчас.
+            // Это проще списка и работает без ожидания сканирования. Если текущую сеть прочитать
+            // нельзя, запрашиваем разрешения и запускаем обычный поиск.
+            if (binding.etWifiSsid.text.isNullOrBlank() && fillCurrentSsid()) return@setOnClickListener
+            if (ssidAdapter.count > 0) {
+                binding.etWifiSsid.showDropDown()
+            } else {
+                requestWifiScan()
+            }
         }
         binding.etProfile.setAdapter(profileAdapter)
         binding.etProfile.setOnClickListener { binding.etProfile.showDropDown() }
@@ -117,8 +154,68 @@ class SettingsActivity : AppCompatActivity() {
             profileAdapter.addAll(profiles.map { it.name })
             profileAdapter.notifyDataSetChanged()
             val active = container.profiles.active() ?: profiles.firstOrNull()
-            if (active != null) selectProfile(active)
+            if (active != null) {
+                selectProfile(active)
+                autofillCurrentSsidIfEmpty(active)
+            }
         }
+    }
+
+    /**
+     * Подставляет SSID текущей Wi-Fi-сети, если в карточке он ещё не сохранён.
+     * Пользователю остаётся только ввести пароль Wi-Fi — список сетей для этого не нужен.
+     */
+    private fun autofillCurrentSsidIfEmpty(profile: RouterProfile) {
+        if (profile.wifiSsid.isNotBlank()) return
+        if (!hasSsidPermission()) {
+            updateScanStatus(
+                "Имя Wi-Fi можно подставить автоматически — разрешите доступ к устройствам поблизости " +
+                    "(или геолокации на старых Android)."
+            )
+            requestWifiPermissions(WifiPermissionAction.FILL_CURRENT)
+            return
+        }
+        fillCurrentSsid()
+    }
+
+    /**
+     * Читает SSID сети, к которой телефон подключён прямо сейчас, и вписывает его в поле.
+     * Возвращает true, если имя удалось подставить.
+     */
+    @Suppress("DEPRECATION")
+    private fun fillCurrentSsid(): Boolean {
+        val wifiManager = getSystemService(WifiManager::class.java)
+        val info = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        val raw = info?.ssid
+        val ssid = raw?.trim('"')?.takeIf { it.isNotBlank() && !it.startsWith("<") }
+        ProbeLogger.event(
+            "settings_current_ssid",
+            mapOf("ssid" to ssid, "permission" to hasSsidPermission()),
+        )
+        if (ssid == null) {
+            updateScanStatus(
+                "Не удалось определить текущую сеть Wi-Fi. Нажмите «Найти сети Wi-Fi» или введите имя вручную."
+            )
+            return false
+        }
+        binding.etWifiSsid.setText(ssid)
+        binding.tilWifiSsid.error = null
+        updateScanStatus(
+            "Подставлена текущая сеть «$ssid». Введите пароль Wi-Fi и сохраните настройки."
+        )
+        return true
+    }
+
+    /** Запускает системный запрос разрешений, запоминая, что делать после ответа. */
+    private fun requestWifiPermissions(action: WifiPermissionAction) {
+        pendingWifiAction = action
+        val permissions = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions += Manifest.permission.NEARBY_WIFI_DEVICES
+        }
+        permissions += Manifest.permission.ACCESS_FINE_LOCATION
+        permissions += Manifest.permission.ACCESS_COARSE_LOCATION
+        wifiPermissionLauncher.launch(permissions.toTypedArray())
     }
 
     /** Заполняет поля выбранной карточкой и её секретами. */
@@ -139,23 +236,20 @@ class SettingsActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------ Wi-Fi scan
 
-    /** Запрашивает разрешение (если нужно) и запускает поиск сетей. */
+    /** Запрашивает разрешения (если нужно) и запускает поиск сетей. */
     private fun requestWifiScan() {
-        // Перед сканированием сбрасываем старую ошибку и проверяем разрешение геолокации.
+        // Перед сканированием сбрасываем старую ошибку и проверяем оба разрешения:
+        // геолокацию (startScan/getScanResults) и NEARBY_WIFI_DEVICES на Android 13+.
         binding.tilWifiSsid.error = null
-        if (hasFineLocation()) {
+        if (hasScanPermissions()) {
             startWifiScan()
         } else {
             updateScanStatus(
-                "Для поиска сетей нужно разрешение на геолокацию (выберите «При использовании» и «Точно»). " +
-                    "Приложение использует его только для показа списка Wi-Fi."
+                "Для поиска сетей нужно разрешение на геолокацию (выберите «При использовании» и «Точно») " +
+                    "и доступ к устройствам поблизости на Android 13+. Приложение использует их только " +
+                    "для Wi-Fi."
             )
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                )
-            )
+            requestWifiPermissions(WifiPermissionAction.SCAN)
         }
     }
 
@@ -164,6 +258,14 @@ class SettingsActivity : AppCompatActivity() {
         // Отменяем предыдущий поиск и проверяем доступность Wi-Fi и геолокации.
         scanJob?.cancel()
         val wifiManager = getSystemService(WifiManager::class.java)
+        ProbeLogger.event(
+            "wifi_scan_start",
+            mapOf(
+                "wifiManager" to (wifiManager != null),
+                "wifiEnabled" to (wifiManager?.isWifiEnabled == true),
+                "locationEnabled" to isLocationEnabled(),
+            ),
+        )
         if (wifiManager == null) {
             updateScanStatus("Не удалось получить доступ к Wi-Fi.")
             return
@@ -252,6 +354,7 @@ class SettingsActivity : AppCompatActivity() {
         ssidAdapter.clear()
         ssidAdapter.addAll(ordered)
         ssidAdapter.notifyDataSetChanged()
+        ProbeLogger.event("wifi_scan_results", mapOf("count" to ordered.size, "savedFirst" to (saved in ssids)))
         if (binding.etWifiSsid.text.isNullOrBlank() && binding.etWifiSsid.hasFocus()) {
             binding.etWifiSsid.showDropDown()
         }
@@ -265,6 +368,22 @@ class SettingsActivity : AppCompatActivity() {
     /** Выдано ли разрешение на точную геолокацию (нужно Android для списка Wi-Fi). */
     private fun hasFineLocation(): Boolean =
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Выдан ли доступ к устройствам поблизости (требуется Android 13+ для Wi-Fi API). */
+    private fun hasNearbyWifi(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+
+    /** Достаточно ли разрешений, чтобы прочитать SSID текущей сети. */
+    private fun hasSsidPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasNearbyWifi()
+        } else {
+            hasFineLocation()
+        }
+
+    /** Достаточно ли разрешений для startScan/getScanResults. */
+    private fun hasScanPermissions(): Boolean = hasFineLocation() && hasNearbyWifi()
 
     /** Включена ли геолокация в системе. */
     private fun isLocationEnabled(): Boolean {
@@ -367,6 +486,17 @@ class SettingsActivity : AppCompatActivity() {
         )
 
         // Сохраняем профиль и секреты, делаем карточку активной и синхронизируем Wi-Fi-предложение.
+        ProbeLogger.event(
+            "settings_save",
+            mapOf(
+                "profileId" to selectedProfileId,
+                "wifiSsid" to wifiSsid,
+                "hasWifiPassword" to wifiPassword.isNotEmpty(),
+                "heartbeat" to heartbeat,
+                "pollSec" to pollSec,
+                "nudgeSec" to nudgeSec,
+            ),
+        )
         lifecycleScope.launch {
             val saved = container.profiles.save(updated, credentials)
             container.profiles.setActive(saved.id)

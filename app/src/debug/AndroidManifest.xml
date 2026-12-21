@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Только debug-сборка: FileProvider зондов делаем экспортируемым, чтобы оператор мог
+  забрать probe.log с телефона через Termux/content без участия пользователя.
+  В release-манифесте провайдер остаётся закрытым (exported=false).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.probes"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            tools:replace="android:exported">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>
