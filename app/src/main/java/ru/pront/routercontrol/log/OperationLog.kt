@@ -1,86 +1,106 @@
 package ru.pront.routercontrol.log
 
-import android.content.Context
-import android.content.SharedPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
-import org.json.JSONObject
-import java.time.LocalTime
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import ru.pront.routercontrol.data.repo.LogRepository
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-data class LogEntry(val time: String, val text: String)
+/**
+ * Одна запись журнала для UI.
+ *
+ * @property profileId профиль-владелец; 0 — общеприложенческая запись, видимая для всех.
+ */
+data class LogEntry(
+    val time: String,
+    val text: String,
+    val profileId: Long = 0L,
+)
 
 /**
- * Кольцевой журнал операций. Никогда не содержит логин, пароль, cookie и тело запросов.
- * После [attach] сохраняется локально, чтобы журнал плановых операций был виден и после
- * перезапуска приложения.
+ * Журнал операций приложения.
+ *
+ * Зачем оставлен объект-фасад:
+ * - журнал пишут координатор, драйвер, расписание, служба и UI — им удобно вызывать `add`;
+ * - внутри запись асинхронно сохраняется в Room через [LogRepository], а в памяти лежит
+ *   ограниченный хвост для мгновенного показа;
+ * - журнал никогда не содержит логин, пароль, cookie и тела запросов — это контролируется
+ *   на уровне вызовов, а секреты в него не передаются.
  */
 object OperationLog {
-    private const val MAX_ENTRIES = 200
-    private const val PREFS_NAME = "operation_log"
-    private const val KEY_ENTRIES = "entries_json"
+    /** Формат времени в строке журнала (часы:минуты:секунды). */
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+    /** Внутренний изменяемый поток записей; обновляется синхронно при `add`. */
     private val _lines = MutableStateFlow<List<LogEntry>>(emptyList())
+
+    /** Поток всех загруженных записей; UI фильтрует по активному профилю. */
     val lines: StateFlow<List<LogEntry>> = _lines.asStateFlow()
 
+    /** Фоновый scope для записи в Room: журнал не должен тормозить операцию или UI. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Защищает список записей и ссылку на репозиторий от гонок между потоками. */
     private val lock = Any()
-    private var prefs: SharedPreferences? = null
 
-    fun attach(context: Context) {
+    /** Репозиторий Room; null до вызова `attach` (тогда журнал живёт только в памяти). */
+    private var repository: LogRepository? = null
+
+    /**
+     * Подключает постоянное хранилище и загружает последние записи.
+     * Вызывается один раз из `App.onCreate` после миграции; синхронная загрузка здесь
+     * оправдана: она нужна до первого кадра UI и занимает миллисекунды.
+     */
+    fun attach(repo: LogRepository) {
         synchronized(lock) {
-            if (prefs != null) return
-            val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs = p
-            val saved = p.getString(KEY_ENTRIES, null)
-            if (!saved.isNullOrBlank()) {
-                runCatching { parse(saved) }.getOrNull()?.let { loaded ->
-                    if (_lines.value.isEmpty()) _lines.value = loaded.takeLast(MAX_ENTRIES)
-                }
+            if (repository != null) return
+            repository = repo
+            val loaded = runBlocking { repo.latest(MAX_ENTRIES) }
+            if (_lines.value.isEmpty()) {
+                _lines.value = loaded.map { LogEntry(it.timeText, it.text, it.profileId) }
             }
         }
     }
 
-    fun add(text: String) {
+    /**
+     * Добавляет запись в журнал.
+     *
+     * @param text текст без секретов;
+     * @param profileId владелец записи; 0 — общеприложенческая.
+     */
+    fun add(text: String, profileId: Long = 0L) {
+        val now = System.currentTimeMillis()
+        val timeText = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).format(timeFormat)
+        val entry = LogEntry(timeText, text, profileId)
         synchronized(lock) {
-            val entry = LogEntry(LocalTime.now().format(timeFormat), text)
             _lines.value = (_lines.value + entry).takeLast(MAX_ENTRIES)
-            persistLocked()
+        }
+        val repo = repository ?: return
+        // Запись в Room — в фоне: журнал не должен тормозить операцию или UI.
+        scope.launch {
+            runCatching { repo.insert(profileId, now, timeText, text) }
         }
     }
 
-    fun clear() {
+    /** Очищает журнал, видимый для профиля (его записи + общеприложенческие). */
+    fun clear(profileId: Long) {
         synchronized(lock) {
-            _lines.value = emptyList()
-            persistLocked()
+            _lines.value = _lines.value.filterNot { it.profileId == profileId || it.profileId == 0L }
         }
+        val repo = repository ?: return
+        scope.launch { runCatching { repo.clearVisibleFor(profileId) } }
     }
 
-    private fun persistLocked() {
-        val p = prefs ?: return
-        runCatching {
-            val array = JSONArray()
-            for (entry in _lines.value) {
-                val obj = JSONObject()
-                obj.put("t", entry.time)
-                obj.put("m", entry.text)
-                array.put(obj)
-            }
-            p.edit().putString(KEY_ENTRIES, array.toString()).apply()
-        }
-    }
+    /** Записи, относящиеся к профилю: собственные + общеприложенческие. */
+    fun visibleFor(profileId: Long, all: List<LogEntry>): List<LogEntry> =
+        all.filter { it.profileId == profileId || it.profileId == 0L }
 
-    private fun parse(raw: String): List<LogEntry> {
-        val array = JSONArray(raw)
-        val result = ArrayList<LogEntry>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val time = obj.optString("t")
-            val text = obj.optString("m")
-            if (text.isNotEmpty()) result.add(LogEntry(time, text))
-        }
-        return result
-    }
+    private const val MAX_ENTRIES = 500
 }

@@ -1,14 +1,17 @@
 package ru.pront.routercontrol.domain
 
-import ru.pront.routercontrol.net.NoWifiException
-import ru.pront.routercontrol.net.RouterException
+import ru.pront.routercontrol.router.NoWifiException
+import ru.pront.routercontrol.router.RouterException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-/** Понятное пользователю сообщение об ошибке (без секретов и внутренних деталей запросов). */
+/**
+ * Превращает любое исключение в понятное пользователю сообщение без секретов
+ * и внутренних деталей запросов.
+ */
 fun Throwable.toUserMessage(): String {
     if (hasCause { it is SocketException && it.isVpnBindDenied() }) {
         return "Система не разрешила приложению обратиться к Wi-Fi роутера. Обычно это активный VPN " +
@@ -25,11 +28,16 @@ fun Throwable.toUserMessage(): String {
     }
 }
 
+/** Распознаёт ошибку EPERM при привязке сокета к Wi-Fi (обычно активный VPN). */
 private fun SocketException.isVpnBindDenied(): Boolean {
     val text = message.orEmpty()
     return text.contains("EPERM") || text.contains("Operation not permitted")
 }
 
+/**
+ * Ищет причину в цепочке исключений с защитой от циклов (`seen`).
+ * Нужна, потому что OkHttp/Android заворачивают SocketException в несколько слоёв.
+ */
 private fun Throwable.hasCause(predicate: (Throwable) -> Boolean): Boolean {
     val seen = HashSet<Throwable>()
     var current: Throwable? = this

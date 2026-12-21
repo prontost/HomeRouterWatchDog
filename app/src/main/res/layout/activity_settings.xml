@@ -6,12 +6,14 @@
     android:background="@color/bg"
     android:fillViewport="true">
 
+    <!-- Вертикальная форма настроек: заголовок, выбор профиля, поля профиля и сохранение. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="20dp">
 
+        <!-- Заголовок экрана. -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -20,14 +22,33 @@
             android:textSize="24sp"
             android:textStyle="bold" />
 
+        <!-- Пояснение про шифрование секретов и область действия настроек профиля. -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="Логин, пароль роутера и пароль Wi-Fi сохраняются только на этом устройстве, не попадают в журнал и не передаются никуда, кроме вашего роутера. Все запросы идут напрямую к роутеру по Wi-Fi."
+            android:text="Логин, пароль роутера и пароль Wi-Fi шифруются ключом Android Keystore, хранятся только на этом устройстве, не попадают в журнал и не передаются никуда, кроме вашего роутера. Все запросы идут напрямую к роутеру по Wi-Fi. Настройки ниже относятся к выбранному роутеру."
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
+        <!-- Выбор карточки роутера: общеприложенческая настройка, всё остальное — поля профиля. -->
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilProfile"
+            style="@style/Widget.Material3.TextInputLayout.FilledBox.ExposedDropdownMenu"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:hint="Роутер">
+
+            <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                android:id="@+id/etProfile"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="none"
+                android:maxLines="1" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <!-- Поля выбранной карточки роутера: адрес веб-интерфейса. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilUrl"
             android:layout_width="match_parent"
@@ -43,6 +64,7 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Учётные данные веб-интерфейса; шифруются и не попадают в журнал. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilLogin"
             android:layout_width="match_parent"
@@ -74,6 +96,7 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Секция Wi-Fi: SSID, поиск сетей, пароль для автоподключения. -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -83,6 +106,7 @@
             android:textSize="18sp"
             android:textStyle="bold" />
 
+        <!-- Пояснение, зачем нужен SSID и почему Android просит геолокацию. -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -91,6 +115,7 @@
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
+        <!-- Поле SSID с выпадающим списком найденных сетей и ручным вводом. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilWifiSsid"
             style="@style/Widget.Material3.TextInputLayout.FilledBox.ExposedDropdownMenu"
@@ -108,6 +133,7 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Кнопка запуска поиска Wi-Fi сетей. -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnScanWifi"
             style="@style/Widget.Material3.Button.TonalButton"
@@ -116,6 +142,7 @@
             android:layout_marginTop="4dp"
             android:text="Найти сети Wi-Fi" />
 
+        <!-- Статус поиска сетей: что найдено или какое разрешение нужно. -->
         <TextView
             android:id="@+id/tvWifiScanStatus"
             android:layout_width="match_parent"
@@ -125,6 +152,7 @@
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 
+        <!-- Пароль Wi-Fi для системного предложения автоподключения. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilWifiPassword"
             android:layout_width="match_parent"
@@ -141,15 +169,16 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Тайминги профиля: heartbeat журнала, интервал опроса и ожидание перед «пинком». -->
         <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/tilTimeout"
+            android:id="@+id/tilHeartbeat"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:hint="Ожидание перезагрузки, с (по умолчанию 240)">
+            android:hint="Heartbeat в журнал, мин (0 — выкл., по умолчанию 5)">
 
             <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/etTimeout"
+                android:id="@+id/etHeartbeat"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="number"
@@ -161,7 +190,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:hint="Интервал опроса, с (по умолчанию 2)">
+            android:hint="Интервал опроса роутера, с (по умолчанию 2)">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etPoll"
@@ -171,6 +200,22 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilNudge"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Ожидание Wi-Fi перед «пинком», с (по умолчанию 15)">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etNudge"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:maxLines="1" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <!-- Кнопка сохранения: валидирует поля, пишет Room/Keystore и синхронизирует Wi-Fi. -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnSave"
             android:layout_width="match_parent"

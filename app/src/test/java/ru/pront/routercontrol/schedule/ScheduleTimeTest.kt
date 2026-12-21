@@ -9,12 +9,19 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
+/**
+ * JVM-тесты расчёта расписания: ежедневно, по дням, интервал, один раз, подписи.
+ * Время фиксировано в UTC, чтобы тесты не зависели от часового пояса машины.
+ */
 class ScheduleTimeTest {
+    /** Фиксированная зона тестов. */
     private val zone: ZoneId = ZoneOffset.UTC
 
+    /** Переводит локальную строку в epoch millis для удобства сравнений. */
     private fun millis(text: String): Long =
         LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
 
+    /** Ежедневный запуск: строго после now, переход через полночь. */
     @Test
     fun dailyNextTriggerTodayAndTomorrow() {
         val action = ScheduleAction(
@@ -38,6 +45,7 @@ class ScheduleTimeTest {
         )
     }
 
+    /** Недельный запуск пропускает невыбранные дни и учитывает время суток. */
     @Test
     fun weeklyNextTriggerSkipsUnselectedDays() {
         // 19.12.2026 — суббота; выбираем Пн/Ср/Пт.
@@ -65,6 +73,7 @@ class ScheduleTimeTest {
         )
     }
 
+    /** Без выбранных дней недельный запуск невозможен. */
     @Test
     fun weeklyWithoutDaysHasNoTrigger() {
         val action = ScheduleAction(
@@ -77,6 +86,7 @@ class ScheduleTimeTest {
         assertNull(ScheduleTime.nextTrigger(millis("2026-12-19T10:00:00"), action, zone))
     }
 
+    /** Интервал отсчитывается от anchor и всегда строго в будущем. */
     @Test
     fun intervalUsesAnchorAndStrictlyFutureMoments() {
         val action = ScheduleAction(
@@ -102,6 +112,7 @@ class ScheduleTimeTest {
         )
     }
 
+    /** Разовое действие срабатывает только в момент anchor и не повторяется. */
     @Test
     fun onceTriggersOnlyAtAnchor() {
         val anchor = millis("2026-12-19T18:00:00")
@@ -117,6 +128,7 @@ class ScheduleTimeTest {
         assertNull(ScheduleTime.nextTrigger(millis("2026-12-19T19:00:00"), action, zone))
     }
 
+    /** prepareAnchor заполняет anchor для ONCE (ближайшее время) и INTERVAL (сегодня). */
     @Test
     fun prepareAnchorForOnceAndInterval() {
         val now = millis("2026-12-19T10:00:00")
@@ -151,6 +163,7 @@ class ScheduleTimeTest {
         )
     }
 
+    /** Подписи интервалов, действий и ближайшего запуска. */
     @Test
     fun labelsAndNextFormatting() {
         assertEquals("каждые 2 часа", ScheduleTime.intervalLabel(120))
@@ -178,38 +191,43 @@ class ScheduleTimeTest {
         )
     }
 
+    /** Точка отсчёта INTERVAL может остаться в прошлом — следующий запуск берётся из сетки. */
     @Test
-    fun storeSerializationRoundTrip() {
-        val actions = listOf(
-            ScheduleAction(
-                id = 1,
-                operation = ScheduleOperation.ENABLE,
-                hour = 6,
-                minute = 0,
-                repeatMode = RepeatMode.DAILY,
-            ),
-            ScheduleAction(
-                id = 2,
-                operation = ScheduleOperation.DISABLE,
-                hour = 22,
-                minute = 15,
-                repeatMode = RepeatMode.WEEKLY,
-                daysOfWeek = setOf(1, 3, 7),
-            ),
-            ScheduleAction(
-                id = 3,
-                operation = ScheduleOperation.ENABLE,
-                hour = 9,
-                minute = 30,
-                repeatMode = RepeatMode.INTERVAL,
-                intervalMinutes = 90,
-                anchorMillis = 123456789L,
-            ),
+    fun preparedAnchorStaysInPastForInterval() {
+        val now = millis("2026-12-19T10:07:30")
+        val draft = ScheduleAction(
+            operation = ScheduleOperation.ENABLE,
+            hour = 10,
+            minute = 0,
+            repeatMode = RepeatMode.INTERVAL,
+            intervalMinutes = 30,
         )
-        val raw = ScheduleStore.serialize(actions)
-        val parsed = ScheduleStore.parse(raw)
-        assertEquals(actions, parsed)
-        assertTrue(ScheduleStore.parse("[]").isEmpty())
-        assertNotNull(ScheduleTime.nextTrigger(System.currentTimeMillis(), parsed[0]))
+        val prepared = ScheduleTime.prepareAnchor(draft, now, zone)
+        assertEquals(millis("2026-12-19T10:00:00"), prepared.anchorMillis)
+        assertEquals(
+            millis("2026-12-19T10:30:00"),
+            ScheduleTime.nextTrigger(now, prepared, zone),
+        )
+    }
+
+    /** Для ONCE: если время сегодня уже прошло, anchor переносится на завтра. */
+    @Test
+    fun preparedAnchorForOnceUsesTodayOrTomorrow() {
+        val now = millis("2026-12-19T10:07:30")
+        val todayDraft = ScheduleAction(
+            operation = ScheduleOperation.DISABLE,
+            hour = 22,
+            minute = 0,
+            repeatMode = RepeatMode.ONCE,
+        )
+        assertEquals(
+            millis("2026-12-19T22:00:00"),
+            ScheduleTime.prepareAnchor(todayDraft, now, zone).anchorMillis,
+        )
+        val pastDraft = todayDraft.copy(hour = 6)
+        assertEquals(
+            millis("2026-12-20T06:00:00"),
+            ScheduleTime.prepareAnchor(pastDraft, now, zone).anchorMillis,
+        )
     }
 }

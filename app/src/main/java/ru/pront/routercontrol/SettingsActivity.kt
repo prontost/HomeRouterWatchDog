@@ -19,18 +19,51 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ru.pront.routercontrol.data.AppSettings
+import ru.pront.routercontrol.data.db.RouterProfile
+import ru.pront.routercontrol.data.secrets.RouterCredentials
 import ru.pront.routercontrol.databinding.ActivitySettingsBinding
-import ru.pront.routercontrol.net.WifiAutoConnect
+import ru.pront.routercontrol.wifi.WifiAutoConnect
 import java.net.URI
 
+/**
+ * Экран настроек.
+ *
+ * Главное отличие от прежней версии: настройки принадлежат выбранному профилю роутера.
+ * Сверху — выпадающий список карточек (сейчас в нём одна), ниже — поля этой карточки:
+ * адрес, логин/пароль, SSID/пароль Wi-Fi, heartbeat, интервалы опроса и «пинка».
+ * Общеприложенческим остаётся только выбор активного профиля (сохраняется в DataStore).
+ *
+ * Пароль роутера и пароль Wi-Fi при сохранении уходят в Keystore-хранилище и никогда
+ * не пишутся в журнал/зонды. При сохранении Wi-Fi-сети обновляется системное предложение
+ * автоподключения (`WifiAutoConnect.sync`).
+ */
 class SettingsActivity : AppCompatActivity() {
+    /** Привязка к XML-разметке экрана настроек. */
     private lateinit var binding: ActivitySettingsBinding
+
+    /** Общий контейнер приложения: профили, секреты, Wi-Fi-предложения. */
+    private val container get() = (application as App).container
+
+    /** Адаптер выпадающего списка SSID найденных сетей. */
     private val ssidAdapter: ArrayAdapter<String> by lazy {
         ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList())
     }
+
+    /** Адаптер списка карточек роутеров. */
+    private val profileAdapter: ArrayAdapter<String> by lazy {
+        ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList())
+    }
+
+    /** Активная задача поиска Wi-Fi сетей; отменяется при уходе с экрана. */
     private var scanJob: Job? = null
 
+    /** Загруженные карточки роутеров — источник выпадающего списка. */
+    private var profiles: List<RouterProfile> = emptyList()
+
+    /** id карточки, поля которой сейчас редактируются. */
+    private var selectedProfileId: Long = 0L
+
+    /** Запрос разрешений геолокации для сканирования Wi-Fi; после выдачи запускает скан. */
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -44,38 +77,71 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Создаёт экран настроек, настраивает выпадающие списки и загружает карточки. */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        val settings = AppSettings(this)
-        val config = settings.config()
-        binding.etUrl.setText(config.baseUrl)
-        binding.etLogin.setText(config.username)
-        binding.etPassword.setText(config.password)
-        binding.etWifiSsid.setText(config.wifiSsid)
-        binding.etWifiPassword.setText(config.wifiPassword)
-        binding.etTimeout.setText(config.rebootTimeoutSec.toString())
-        binding.etPoll.setText((config.pollIntervalMs / 1000).coerceAtLeast(1).toString())
-
+        // Подключаем выпадающие списки SSID и карточек роутеров.
         binding.etWifiSsid.setAdapter(ssidAdapter)
         binding.etWifiSsid.setOnClickListener {
             if (ssidAdapter.count > 0) binding.etWifiSsid.showDropDown()
         }
+        binding.etProfile.setAdapter(profileAdapter)
+        binding.etProfile.setOnClickListener { binding.etProfile.showDropDown() }
+        // Выбор другой карточки переключает поля формы на её значения.
+        binding.etProfile.setOnItemClickListener { _, _, position, _ ->
+            profiles.getOrNull(position)?.let { selectProfile(it) }
+        }
 
+        // Поиск сетей и сохранение — основные действия экрана.
         binding.btnScanWifi.setOnClickListener { requestWifiScan() }
-        binding.btnSave.setOnClickListener { save(settings) }
+        binding.btnSave.setOnClickListener { save() }
+
+        loadProfiles()
     }
 
+    /** Отменяет незавершённый поиск сетей, чтобы не держать корутину после закрытия экрана. */
     override fun onDestroy() {
         scanJob?.cancel()
         super.onDestroy()
     }
 
+    /** Загружает карточки из Room и показывает поля активного профиля. */
+    private fun loadProfiles() {
+        // Room-запросы выполняем в корутине; результат заполняет адаптер и выбирает активную карточку.
+        lifecycleScope.launch {
+            profiles = container.database.profileDao().all()
+            profileAdapter.clear()
+            profileAdapter.addAll(profiles.map { it.name })
+            profileAdapter.notifyDataSetChanged()
+            val active = container.profiles.active() ?: profiles.firstOrNull()
+            if (active != null) selectProfile(active)
+        }
+    }
+
+    /** Заполняет поля выбранной карточкой и её секретами. */
+    private fun selectProfile(profile: RouterProfile) {
+        // Заполняем поля карточкой и расшифрованными секретами из Keystore.
+        selectedProfileId = profile.id
+        binding.etProfile.setText(profile.name, false)
+        binding.etUrl.setText(profile.baseUrl)
+        binding.etWifiSsid.setText(profile.wifiSsid)
+        binding.etHeartbeat.setText(profile.heartbeatMinutes.toString())
+        binding.etPoll.setText((profile.pollIntervalMs / 1000).coerceAtLeast(1).toString())
+        binding.etNudge.setText(profile.wifiNudgeIntervalSec.toString())
+        val credentials = container.profiles.credentials(profile.id)
+        binding.etLogin.setText(credentials.username)
+        binding.etPassword.setText(credentials.password)
+        binding.etWifiPassword.setText(credentials.wifiPassword)
+    }
+
     // ------------------------------------------------------------ Wi-Fi scan
 
+    /** Запрашивает разрешение (если нужно) и запускает поиск сетей. */
     private fun requestWifiScan() {
+        // Перед сканированием сбрасываем старую ошибку и проверяем разрешение геолокации.
         binding.tilWifiSsid.error = null
         if (hasFineLocation()) {
             startWifiScan()
@@ -93,7 +159,9 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Запускает сканирование и опрашивает результаты до появления сетей/таймаута. */
     private fun startWifiScan() {
+        // Отменяем предыдущий поиск и проверяем доступность Wi-Fi и геолокации.
         scanJob?.cancel()
         val wifiManager = getSystemService(WifiManager::class.java)
         if (wifiManager == null) {
@@ -122,6 +190,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
 
+        // Запускаем сканирование; на Android 10+ система может ограничить частоту.
         val started = try {
             @Suppress("DEPRECATION")
             wifiManager.startScan()
@@ -130,6 +199,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
 
+        // Опрашиваем scanResults до дедлайна: результат приходит асинхронно от системы.
         scanJob = lifecycleScope.launch {
             updateScanStatus("Поиск Wi-Fi сетей…")
             val deadline = SystemClock.elapsedRealtime() + SCAN_WAIT_MS
@@ -152,6 +222,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 )
             } else {
+                @Suppress("DEPRECATION")
                 val count = found.map { it.SSID }.filter { it.isNotBlank() }.distinct().size
                 updateScanStatus(
                     "Найдено сетей: $count. Выберите нужную из списка (нажмите на поле «Имя Wi-Fi сети») " +
@@ -161,6 +232,8 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Сортирует найденные сети по уровню сигнала и ставит сохранённую сеть первой. */
+    @Suppress("DEPRECATION")
     private fun applyScanResults(results: List<ScanResult>) {
         val ssids = results
             .asSequence()
@@ -170,7 +243,7 @@ class SettingsActivity : AppCompatActivity() {
             .distinct()
             .toList()
         if (ssids.isEmpty()) return
-        val saved = runCatching { AppSettings(this).config().wifiSsid }.getOrDefault("")
+        val saved = binding.etWifiSsid.text?.toString()?.trim().orEmpty()
         val ordered = if (saved.isNotBlank() && saved in ssids) {
             listOf(saved) + ssids.filter { it != saved }
         } else {
@@ -184,13 +257,16 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Показывает статус поиска сетей под кнопкой. */
     private fun updateScanStatus(text: String) {
         binding.tvWifiScanStatus.text = text
     }
 
+    /** Выдано ли разрешение на точную геолокацию (нужно Android для списка Wi-Fi). */
     private fun hasFineLocation(): Boolean =
         checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** Включена ли геолокация в системе. */
     private fun isLocationEnabled(): Boolean {
         val lm = getSystemService(LocationManager::class.java) ?: return false
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -205,21 +281,26 @@ class SettingsActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ save
 
-    private fun save(settings: AppSettings) {
+    /** Валидирует поля и сохраняет карточку профиля вместе с секретами и Wi-Fi-предложением. */
+    private fun save() {
+        // Сбрасываем ошибки всех полей перед новой валидацией.
         binding.tilUrl.error = null
         binding.tilLogin.error = null
         binding.tilPassword.error = null
         binding.tilWifiSsid.error = null
         binding.tilWifiPassword.error = null
-        binding.tilTimeout.error = null
+        binding.tilHeartbeat.error = null
         binding.tilPoll.error = null
+        binding.tilNudge.error = null
 
+        // Проверяем адрес роутера: только http/https и непустой хост.
         val url = binding.etUrl.text?.toString()?.trim()?.trimEnd('/').orEmpty()
         if (!isValidUrl(url)) {
             binding.tilUrl.error = "Адрес должен начинаться с http:// или https:// и содержать хост"
             return
         }
 
+        // Логин и пароль обязательны для входа в веб-интерфейс роутера.
         val login = binding.etLogin.text?.toString()?.trim().orEmpty()
         if (login.isEmpty()) {
             binding.tilLogin.error = "Введите логин"
@@ -232,6 +313,7 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
 
+        // Wi-Fi необязателен, но если задан — проверяем SSID и пароль по правилам WPA2.
         val wifiSsid = binding.etWifiSsid.text?.toString()?.trim().orEmpty()
         val wifiPassword = binding.etWifiPassword.text?.toString().orEmpty()
         if (wifiSsid.isEmpty() && wifiPassword.isNotEmpty()) {
@@ -250,9 +332,10 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val timeoutSec = binding.etTimeout.text?.toString()?.trim()?.toIntOrNull()
-        if (timeoutSec == null || timeoutSec !in 30..600) {
-            binding.tilTimeout.error = "Введите число от 30 до 600"
+        // Heartbeat 0..60 минут (0 — выключен), интервал опроса 1..10 с, «пинок» 5..120 с.
+        val heartbeat = binding.etHeartbeat.text?.toString()?.trim()?.toIntOrNull()
+        if (heartbeat == null || heartbeat !in RouterProfile.HEARTBEAT_RANGE_MIN) {
+            binding.tilHeartbeat.error = "Введите число от 0 до 60 (0 — выключено)"
             return
         }
 
@@ -262,54 +345,73 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
 
-        settings.save(
+        val nudgeSec = binding.etNudge.text?.toString()?.trim()?.toIntOrNull()
+        if (nudgeSec == null || nudgeSec !in RouterProfile.NUDGE_INTERVAL_RANGE_SEC) {
+            binding.tilNudge.error = "Введите число от 5 до 120"
+            return
+        }
+
+        // Собираем обновлённую карточку: сохраняем id и driverId, меняем только поля формы.
+        val current = profiles.firstOrNull { it.id == selectedProfileId } ?: RouterProfile()
+        val updated = current.copy(
             baseUrl = url,
+            wifiSsid = wifiSsid,
+            pollIntervalMs = pollSec * 1000,
+            wifiNudgeIntervalSec = nudgeSec,
+            heartbeatMinutes = heartbeat,
+        )
+        val credentials = RouterCredentials(
             username = login,
             password = password,
-            wifiSsid = wifiSsid,
             wifiPassword = wifiPassword,
-            rebootTimeoutSec = timeoutSec,
-            pollIntervalSec = pollSec,
         )
 
-        when (val result = WifiAutoConnect(this).sync(wifiSsid, wifiPassword)) {
-            is WifiAutoConnect.Result.Ok -> {
-                Toast.makeText(
-                    this,
-                    "Настройки сохранены. Wi-Fi «$wifiSsid» добавлена для автоподключения.",
-                    Toast.LENGTH_LONG,
-                ).show()
-                finish()
-            }
-            is WifiAutoConnect.Result.NotConfigured -> {
-                Toast.makeText(
-                    this,
-                    "Настройки сохранены. Автоподключение к Wi-Fi отключено.",
-                    Toast.LENGTH_LONG,
-                ).show()
-                finish()
-            }
-            is WifiAutoConnect.Result.Unsupported -> {
-                Toast.makeText(
-                    this,
-                    "Настройки сохранены. Автоподключение к Wi-Fi работает только на Android 10 и новее.",
-                    Toast.LENGTH_LONG,
-                ).show()
-                finish()
-            }
-            is WifiAutoConnect.Result.Error -> {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Wi-Fi автоподключение не настроено")
-                    .setMessage(
-                        "Остальные настройки сохранены.\n\n${result.message}\n\n" +
-                            "Можно повторить сохранение или указать другую сеть."
-                    )
-                    .setPositiveButton("Понятно", null)
-                    .show()
+        // Сохраняем профиль и секреты, делаем карточку активной и синхронизируем Wi-Fi-предложение.
+        lifecycleScope.launch {
+            val saved = container.profiles.save(updated, credentials)
+            container.profiles.setActive(saved.id)
+
+            // Результат sync показываем пользователю: автоподключение может быть недоступно.
+            when (val result = container.wifiAutoConnect.sync(wifiSsid, wifiPassword)) {
+                is WifiAutoConnect.Result.Ok -> {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "Настройки сохранены. Wi-Fi «$wifiSsid» добавлена для автоподключения.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    finish()
+                }
+                is WifiAutoConnect.Result.NotConfigured -> {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "Настройки сохранены. Автоподключение к Wi-Fi отключено.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    finish()
+                }
+                is WifiAutoConnect.Result.Unsupported -> {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "Настройки сохранены. Автоподключение к Wi-Fi работает только на Android 10 и новее.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    finish()
+                }
+                is WifiAutoConnect.Result.Error -> {
+                    MaterialAlertDialogBuilder(this@SettingsActivity)
+                        .setTitle("Wi-Fi автоподключение не настроено")
+                        .setMessage(
+                            "Остальные настройки сохранены.\n\n${result.message}\n\n" +
+                                "Можно повторить сохранение или указать другую сеть."
+                        )
+                        .setPositiveButton("Понятно", null)
+                        .show()
+                }
             }
         }
     }
 
+    /** Проверяет, что адрес — http(s) URL с хостом. */
     private fun isValidUrl(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase()
@@ -317,7 +419,10 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private companion object {
+        /** Сколько ждём появления результатов сканирования (система отдаёт их не мгновенно). */
         const val SCAN_WAIT_MS = 6_000L
+
+        /** Как часто опрашиваем `scanResults`, пока идёт ожидание. */
         const val SCAN_POLL_MS = 800L
     }
 }

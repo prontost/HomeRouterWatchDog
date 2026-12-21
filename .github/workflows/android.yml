@@ -1,0 +1,60 @@
+# CI сборки HomeRouterWatchDog: тесты JVM, debug APK и (при наличии секретов) подписанный release APK.
+# Секреты release-подписи хранятся только в GitHub Secrets и в gdrive:!projects/notes/secrets/HomeRouterWatchDog.
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Секреты подписи передаём через env: так их можно безопасно проверять в if шага.
+    env:
+      HRWD_KEYSTORE_BASE64: ${{ secrets.HRWD_KEYSTORE_BASE64 }}
+      HRWD_KEYSTORE_PASSWORD: ${{ secrets.HRWD_KEYSTORE_PASSWORD }}
+      HRWD_KEY_ALIAS: ${{ secrets.HRWD_KEY_ALIAS }}
+      HRWD_KEY_PASSWORD: ${{ secrets.HRWD_KEY_PASSWORD }}
+    steps:
+      # 1. Получаем исходники репозитория.
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. JDK 17 нужен для AGP 8.5 / Kotlin 1.9 и компиляции модуля :app.
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 3. Кэш Gradle ускоряет повторные сборки и экономит минуты CI.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # 4. Тесты JVM (капча 152 образца, протокол H734GP, расписание, правила SSID/heartbeat).
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      # 5. Debug APK собирается всегда и прикладывается артефактом.
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --console=plain
+
+      # 6. Release-подпись: если секреты не заданы, шаг пропускается (unsigned release не публикуем).
+      - name: Build signed release APK
+        if: env.HRWD_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$HRWD_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          HRWD_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore" ./gradlew assembleRelease --console=plain
+
+      # 7. Публикуем APK как артефакты workflow.
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore

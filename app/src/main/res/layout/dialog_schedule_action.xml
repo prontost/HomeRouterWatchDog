@@ -4,6 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content">
 
+    <!-- Форма добавления действия расписания: операция, время, периодичность, дни/интервал. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -13,6 +14,7 @@
         android:paddingEnd="24dp"
         android:paddingBottom="4dp">
 
+        <!-- Выбор операции: включить или выключить интернет. -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -44,6 +46,7 @@
                 android:textSize="14sp" />
         </RadioGroup>
 
+        <!-- Время действия/отсчёта; подпись меняется в зависимости от периодичности. -->
         <LinearLayout
             android:id="@+id/rowScheduleTime"
             android:layout_width="match_parent"
@@ -70,6 +73,7 @@
                 android:textSize="15sp" />
         </LinearLayout>
 
+        <!-- Выпадающий список периодичности: ежедневно, по дням, интервал, один раз. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilRepeat"
             style="@style/Widget.Material3.TextInputLayout.FilledBox.ExposedDropdownMenu"
@@ -86,6 +90,7 @@
                 android:maxLines="1" />
         </com.google.android.material.textfield.TextInputLayout>
 
+        <!-- Дни недели: показываются только для режима WEEKLY. -->
         <LinearLayout
             android:id="@+id/rowWeekdays"
             android:layout_width="match_parent"
@@ -110,6 +115,7 @@
                 app:chipSpacingVertical="0dp" />
         </LinearLayout>
 
+        <!-- Интервал в минутах: показывается только для режима INTERVAL. -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilInterval"
             android:layout_width="match_parent"

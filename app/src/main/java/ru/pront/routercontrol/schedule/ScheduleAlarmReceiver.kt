@@ -4,30 +4,55 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import ru.pront.routercontrol.App
 import ru.pront.routercontrol.log.OperationLog
 
-/** Получает срабатывание будильника и запускает foreground-службу выполнения действия. */
+/**
+ * Получает срабатывание будильника и запускает foreground-службу выполнения действия.
+ *
+ * Поскольку расписание хранится в Room (асинхронно), используется `goAsync()`:
+ * приёмник не завершается, пока не проверит действие и не запустит службу.
+ */
 class ScheduleAlarmReceiver : BroadcastReceiver() {
+    /**
+     * Проверяет, что действие ещё существует в Room, и запускает foreground-службу.
+     * `goAsync()` удерживает приёмник, пока идёт асинхронная проверка и запуск службы.
+     */
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ScheduleManager.ACTION_ALARM) return
         val id = intent.getLongExtra(ScheduleManager.EXTRA_ACTION_ID, -1L)
         if (id <= 0L) return
-        val app = context.applicationContext
-        val action = ScheduleStore(app).find(id)
-        if (action == null) {
-            ScheduleManager.cancel(app, id)
-            return
-        }
-        val serviceIntent = Intent(app, ScheduledOperationService::class.java)
-            .putExtra(ScheduleManager.EXTRA_ACTION_ID, id)
-        try {
-            ContextCompat.startForegroundService(app, serviceIntent)
-        } catch (e: Exception) {
-            OperationLog.add(
-                "Расписание: не удалось запустить действие (${e.javaClass.simpleName})"
-            )
-            // Чтобы цепочка повторов не прервалась, планируем следующий запуск.
-            ScheduleManager.scheduleAction(app, action)
+        val app = context.applicationContext as? App ?: return
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val container = app.container
+                val found = container.schedules.find(id)
+                if (found == null) {
+                    container.scheduleManager.cancel(id)
+                    return@launch
+                }
+                val serviceIntent = Intent(app, OperationService::class.java).apply {
+                    action = OperationService.ACTION_SCHEDULED
+                    putExtra(OperationService.EXTRA_ACTION_ID, id)
+                }
+                try {
+                    ContextCompat.startForegroundService(app, serviceIntent)
+                } catch (e: Exception) {
+                    OperationLog.add(
+                        "Расписание: не удалось запустить действие (${e.javaClass.simpleName})",
+                        found.first,
+                    )
+                    // Чтобы цепочка повторов не прервалась, планируем следующий запуск.
+                    container.scheduleManager.scheduleAction(found.second)
+                }
+            } finally {
+                pending.finish()
+            }
         }
     }
 }

@@ -9,7 +9,10 @@ object ScheduleTime {
     const val MIN_INTERVAL_MINUTES = 5
     const val MAX_INTERVAL_MINUTES = 43_200 // 30 суток
 
+    /** Формат времени «06:00» для списка расписания. */
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+    /** Формат даты и времени «25.12 в 06:00» для запусков не на этой неделе. */
     private val dateTimeFormat = DateTimeFormatter.ofPattern("dd.MM в HH:mm")
 
     /** Ближайший момент запуска действия строго после [afterMillis] или null, если запусков больше нет. */
@@ -72,6 +75,10 @@ object ScheduleTime {
         else -> action.copy(anchorMillis = 0L)
     }
 
+    /**
+     * Ближайший ежедневный запуск: перебираем сегодня/завтра/послезавтра,
+     * чтобы корректно пережить переход через полночь и смену часа.
+     */
     private fun nextDaily(
         afterMillis: Long,
         zdt: java.time.ZonedDateTime,
@@ -87,6 +94,10 @@ object ScheduleTime {
         return null
     }
 
+    /**
+     * Ближайший запуск в выбранный день недели: ищем в пределах 8 дней,
+     * начиная с сегодняшнего (день недели в java.time: 1=Пн..7=Вс).
+     */
     private fun nextWeekly(
         afterMillis: Long,
         zdt: java.time.ZonedDateTime,
@@ -105,19 +116,27 @@ object ScheduleTime {
         return null
     }
 
+    /**
+     * Ближайший запуск интервального действия: anchor + k·interval строго после [afterMillis].
+     * Anchor может быть в прошлом — тогда берём следующую точку сетки.
+     */
     private fun nextInterval(afterMillis: Long, action: ScheduleAction): Long? {
         if (action.intervalMinutes <= 0) return null
+        // Ограничиваем шаг теми же границами, что и UI, чтобы битые данные не дали 0 или год.
         val step = action.intervalMinutes.coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES) * 60_000L
         val anchor = if (action.anchorMillis > 0L) action.anchorMillis else afterMillis
         if (anchor > afterMillis) return anchor
+        // Целочисленное деление + 1 даёт первую точку строго после now.
         val diff = afterMillis - anchor
         val index = diff / step + 1L
         return anchor + index * step
     }
 
+    /** Форматирует время суток как HH:mm (локаль не влияет на цифры). */
     fun formatTime(hour: Int, minute: Int): String =
         String.format(java.util.Locale.ROOT, "%02d:%02d", hour, minute)
 
+    /** Подпись интервала: «каждые 2 часа» или «каждые 45 минут» с правильным склонением. */
     fun intervalLabel(minutes: Int): String =
         if (minutes % 60 == 0) {
             val hours = minutes / 60
@@ -126,6 +145,7 @@ object ScheduleTime {
             "каждые $minutes ${plural(minutes, "минуту", "минуты", "минут")}"
         }
 
+    /** Подпись выбранных дней недели: «Ежедневно», «Пн, Ср» или «дни не выбраны». */
     fun daysLabel(days: Set<Int>): String {
         if (days.isEmpty()) return "дни не выбраны"
         if (days.size == 7) return "Ежедневно"
@@ -133,6 +153,7 @@ object ScheduleTime {
         return names.filter { it.first in days }.joinToString(", ") { it.second }
     }
 
+    /** Человекочитаемое название операции для списка расписания и журнала. */
     fun operationTitle(operation: ScheduleOperation): String =
         if (operation == ScheduleOperation.ENABLE) "Включить интернет" else "Выключить интернет"
 
@@ -144,6 +165,7 @@ object ScheduleTime {
             "${formatTime(action.hour, action.minute)} · ${operationTitle(action.operation)}"
     }
 
+    /** Подпись периодичности: «Ежедневно», дни недели, интервал или «Один раз». */
     fun describeRepeat(action: ScheduleAction): String = when (action.repeatMode) {
         RepeatMode.DAILY -> "Ежедневно"
         RepeatMode.WEEKLY -> daysLabel(action.daysOfWeek)
@@ -151,6 +173,7 @@ object ScheduleTime {
         RepeatMode.ONCE -> "Один раз"
     }
 
+    /** Подпись ближайшего запуска: «сегодня в 22:00», «завтра в 06:00» или «25.12 в 06:00». */
     fun formatNext(
         triggerMillis: Long,
         nowMillis: Long,
@@ -166,6 +189,7 @@ object ScheduleTime {
         }
     }
 
+    /** Русское склонение числительных: 1 час / 2 часа / 5 часов. */
     private fun plural(n: Int, one: String, few: String, many: String): String {
         val mod10 = n % 10
         val mod100 = n % 100

@@ -7,88 +7,117 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import ru.pront.routercontrol.data.repo.ProfileRepository
+import ru.pront.routercontrol.data.repo.ScheduleRepository
 import java.time.ZoneId
 
-/** Планирование будильников расписания через AlarmManager. */
-object ScheduleManager {
-    const val ACTION_ALARM = "ru.pront.routercontrol.action.SCHEDULED_OPERATION"
-    const val EXTRA_ACTION_ID = "action_id"
+/**
+ * Планирование будильников расписания через AlarmManager.
+ *
+ * Зачем класс, а не прежний объект:
+ * - расписания теперь лежат в Room и привязаны к профилю, поэтому нужен доступ к репозиторию;
+ * - операции с базой асинхронные, и методы стали `suspend`, чтобы не блокировать главный поток;
+ * - правила планирования остались прежними: точный будильник при наличии разрешения, иначе
+ *   отложенный; уникальный PendingIntent на каждое действие; пересчёт после boot/time/update.
+ */
+class ScheduleManager(
+    context: Context,
+    private val repository: ScheduleRepository,
+    private val profiles: ProfileRepository,
+) {
+    /** Application-контекст для AlarmManager и PendingIntent. */
+    private val app: Context = context.applicationContext
 
-    /** Создаёт действия по умолчанию (если их ещё не было) и пересчитывает все будильники. */
-    fun ensureInitialized(context: Context) {
-        val app = context.applicationContext
-        runCatching { ScheduleStore(app).ensureDefaults() }
-        rescheduleAll(app)
+    /** Флаги «действия по умолчанию уже созданы» по каждому профилю. */
+    private val seedPrefs = app.getSharedPreferences("schedule_seed", Context.MODE_PRIVATE)
+
+    /**
+     * Создаёт действия по умолчанию для активного профиля (если они ещё ни разу не создавались)
+     * и пересчитывает все будильники. Вызывается при старте приложения и в onResume.
+     */
+    suspend fun ensureInitialized() {
+        val active = profiles.active()
+        if (active != null) ensureDefaults(active.id)
+        rescheduleAll()
     }
 
-    fun add(context: Context, draft: ScheduleAction): ScheduleAction {
-        val app = context.applicationContext
-        val now = System.currentTimeMillis()
-        val prepared = ScheduleTime.prepareAnchor(draft, now, ZoneId.systemDefault())
-        val stored = ScheduleStore(app).add(prepared)
-        scheduleAction(app, stored)
+    /** Первые два действия профиля: 06:00 включить и 22:00 выключить (ежедневно). */
+    private suspend fun ensureDefaults(profileId: Long) {
+        val key = "seeded_$profileId"
+        if (seedPrefs.getBoolean(key, false)) return
+        if (repository.count(profileId) == 0) {
+            repository.add(
+                profileId,
+                ScheduleAction(
+                    operation = ScheduleOperation.ENABLE,
+                    hour = 6,
+                    minute = 0,
+                    repeatMode = RepeatMode.DAILY,
+                ),
+            )
+            repository.add(
+                profileId,
+                ScheduleAction(
+                    operation = ScheduleOperation.DISABLE,
+                    hour = 22,
+                    minute = 0,
+                    repeatMode = RepeatMode.DAILY,
+                ),
+            )
+        }
+        seedPrefs.edit().putBoolean(key, true).apply()
+    }
+
+    /** Добавляет действие к профилю и ставит будильник. */
+    suspend fun add(profileId: Long, draft: ScheduleAction): ScheduleAction {
+        val prepared = ScheduleTime.prepareAnchor(draft, System.currentTimeMillis(), ZoneId.systemDefault())
+        val stored = repository.add(profileId, prepared)
+        scheduleAction(stored)
         return stored
     }
 
-    fun remove(context: Context, id: Long) {
-        val app = context.applicationContext
-        ScheduleStore(app).remove(id)
-        cancel(app, id)
+    /** Удаляет действие и отменяет его будильник. */
+    suspend fun remove(id: Long) {
+        repository.remove(id)
+        cancel(id)
     }
 
-    fun rescheduleAll(context: Context) {
-        val app = context.applicationContext
+    /** Пересчитывает будильники для всех действий всех профилей. */
+    suspend fun rescheduleAll() {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
-        for (action in ScheduleStore(app).all()) {
+        for ((_, action) in repository.all()) {
             val next = ScheduleTime.nextTrigger(now, action, zone)
-            if (next != null) {
-                scheduleAt(app, action.id, next)
-            } else {
-                cancel(app, action.id)
-            }
+            if (next != null) scheduleAt(action.id, next) else cancel(action.id)
         }
     }
 
-    fun scheduleAction(context: Context, action: ScheduleAction) {
+    /** Ставит (или снимает) будильник для одного действия. */
+    fun scheduleAction(action: ScheduleAction) {
         val next = ScheduleTime.nextTrigger(System.currentTimeMillis(), action)
-        if (next != null) {
-            scheduleAt(context, action.id, next)
-        } else {
-            cancel(context, action.id)
-        }
+        if (next != null) scheduleAt(action.id, next) else cancel(action.id)
     }
 
-    fun cancel(context: Context, id: Long) {
-        val am = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return
+    /** Отменяет будильник действия. */
+    fun cancel(id: Long) {
+        val am = app.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(
-            context.applicationContext,
+            app,
             requestCode(id),
-            alarmIntent(context.applicationContext, id),
+            alarmIntent(id),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
         ) ?: return
         runCatching { am.cancel(pi) }
         pi.cancel()
     }
 
-    fun canScheduleExactAlarms(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val am = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return false
-        return am.canScheduleExactAlarms()
-    }
-
-    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
-        val pm = context.applicationContext.getSystemService(PowerManager::class.java) ?: return false
-        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
-    }
-
-    private fun scheduleAt(context: Context, id: Long, triggerAtMillis: Long) {
-        val app = context.applicationContext
+    /** Ставит будильник на конкретное время; при отсутствии разрешения — неточный. */
+    private fun scheduleAt(id: Long, triggerAtMillis: Long) {
         val am = app.getSystemService(AlarmManager::class.java) ?: return
         val pi = PendingIntent.getBroadcast(
             app,
             requestCode(id),
-            alarmIntent(app, id),
+            alarmIntent(id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         try {
@@ -103,12 +132,35 @@ object ScheduleManager {
         }
     }
 
-    private fun alarmIntent(context: Context, id: Long): Intent =
-        Intent(context, ScheduleAlarmReceiver::class.java).apply {
+    /** Intent, который получит `ScheduleAlarmReceiver` при срабатывании. */
+    private fun alarmIntent(id: Long): Intent =
+        Intent(app, ScheduleAlarmReceiver::class.java).apply {
             action = ACTION_ALARM
             data = Uri.parse("routercontrol://schedule/action/$id")
             putExtra(EXTRA_ACTION_ID, id)
         }
 
+    /** Уникальный requestCode для PendingIntent: старшие и младшие 32 бита id. */
     private fun requestCode(id: Long): Int = (id xor (id ushr 32)).toInt()
+
+    companion object {
+        /** Action будильника, который принимает `ScheduleAlarmReceiver`. */
+        const val ACTION_ALARM = "ru.pront.routercontrol.action.SCHEDULED_OPERATION"
+
+        /** Ключ id действия расписания в Intent будильника. */
+        const val EXTRA_ACTION_ID = "action_id"
+
+        /** Разрешены ли точные будильники (Android 12+ требует отдельного разрешения). */
+        fun canScheduleExactAlarms(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+            val am = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return false
+            return am.canScheduleExactAlarms()
+        }
+
+        /** Отключена ли оптимизация батареи для приложения. */
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+            val pm = context.applicationContext.getSystemService(PowerManager::class.java) ?: return false
+            return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+        }
+    }
 }

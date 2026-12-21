@@ -7,12 +7,14 @@
     android:gravity="center_vertical"
     android:orientation="horizontal">
 
+    <!-- Строка списка расписания: описание действия, периодичность и следующий запуск. -->
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical">
 
+        <!-- Название действия: время/интервал и операция. -->
         <TextView
             android:id="@+id/tvScheduleMain"
             android:layout_width="match_parent"
@@ -21,6 +23,7 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
+        <!-- Периодичность и ближайший запуск. -->
         <TextView
             android:id="@+id/tvScheduleSub"
             android:layout_width="match_parent"
@@ -30,6 +33,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- Кнопка удаления действия (отменяет его будильник). -->
     <com.google.android.material.button.MaterialButton
         android:id="@+id/btnDeleteSchedule"
         style="@style/Widget.Material3.Button.TextButton"

@@ -1,10 +1,35 @@
 package ru.pront.routercontrol.schedule
 
-/** Действие, которое расписание выполняет с интернетом. */
-enum class ScheduleOperation { ENABLE, DISABLE }
+/**
+ * Действие, которое расписание выполняет с интернетом.
+ *
+ * Имена сохраняются в Room (`ScheduleActionEntity.operation`) и читаются миграцией,
+ * поэтому переименование потребует миграции схемы.
+ */
+enum class ScheduleOperation {
+    /** Включить интернет (WAN → DHCP). */
+    ENABLE,
 
-/** Как часто повторять действие. Все режимы, кроме ONCE, повторяются бесконечно. */
-enum class RepeatMode { DAILY, WEEKLY, INTERVAL, ONCE }
+    /** Выключить интернет (WAN → статический IP). */
+    DISABLE,
+}
+
+/**
+ * Как часто повторять действие. Все режимы, кроме [ONCE], повторяются бесконечно.
+ */
+enum class RepeatMode {
+    /** Каждый день в [ScheduleAction.hour]:[ScheduleAction.minute]. */
+    DAILY,
+
+    /** В выбранные дни недели ([ScheduleAction.daysOfWeek], 1=Пн..7=Вс). */
+    WEEKLY,
+
+    /** Каждые [ScheduleAction.intervalMinutes] минут от [ScheduleAction.anchorMillis]. */
+    INTERVAL,
+
+    /** Один раз в момент [ScheduleAction.anchorMillis]; после выполнения удаляется. */
+    ONCE,
+}
 
 /**
  * Одно действие автоматизации.
