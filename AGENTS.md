@@ -13,6 +13,7 @@
 
 Ключевые свойства v2:
 - **Имя приложения:** отображается как «Управление интернетом» (`@string/app_name`) без префикса Debug; `applicationId` — `ru.pront.routercontrol`.
+- **Имя файла APK для доставки на телефон:** `HomeRouterWatchDog-<version>.apk` — без `-debug` в имени файла (хотя внутри это debug-сборка, `app/build/outputs/apk/debug/app-debug.apk`).
 - **Профили и настройки:** в Room хранятся `router_profiles`, `schedule_actions` (FK → профиль, CASCADE), `operation_logs`; в DataStore — только `active_profile_id`. В настройках сверху выпадающий список карточек (сейчас одна), ниже — поля выбранной карточки. Добавления/удаления карточек в UI нет, но схема БД к нему готова.
 - **Секреты:** логин/пароль роутера и пароль Wi-Fi шифруются Android Keystore (AES-256/GCM) в `KeystoreSecretStore` (`SharedPreferences("router_secrets_v2")`); старые plaintext-данные переносятся одноразовой миграцией `LegacyMigration` и больше не читаются.
 - **Операции:** ручные и плановые действия идут через `OperationService` (foreground) → `OperationCoordinator`. Любое новое действие отменяет/заменяет предыдущее (кнопки «Отменить» нет). Фиксированного таймаута перезагрузки нет: ожидание длится до достижения цели или нового действия. Wi-Fi ожидается по событию `NetworkCallback` (`WifiPresence.awaitWifi`) с редким «пинком» сканированию (`WifiAutoConnect.nudgeReconnect`, интервал `wifiNudgeIntervalSec`), без счётчика попыток.

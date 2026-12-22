@@ -39,7 +39,7 @@ Windows (исторический скрипт):
 powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\build.ps1" -IncludeTests
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk` (debug-сборка). Подробности об архитектуре, железе и правилах работы — в [`AGENTS.md`](AGENTS.md).
+APK: `app/build/outputs/apk/debug/app-debug.apk` (debug-сборка). При доставке на телефон файл кладётся в `~/storage/shared/Download/HomeRouterWatchDog/HomeRouterWatchDog-<version>.apk` — **без `-debug` в имени файла** (старые APK удаляются). Подробности об архитектуре, железе и правилах работы — в [`AGENTS.md`](AGENTS.md).
 
 ### Release-подпись
 
