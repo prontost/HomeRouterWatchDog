@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  FileProvider отдаёт только каталог probes во внешней файловой папке приложения:
-  так кнопка «Экспорт зондов» может поделиться probe.log, не открывая доступ к остальным файлам.
--->
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-files-path name="probes" path="probes/" />
-</paths>

@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.ArrayAdapter
+import android.widget.ListPopupWindow
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.data.db.RouterProfile
+import ru.pront.routercontrol.debug.EarlyDiag
 import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.data.secrets.RouterCredentials
 import ru.pront.routercontrol.databinding.ActivitySettingsBinding
@@ -45,10 +47,19 @@ class SettingsActivity : AppCompatActivity() {
     /** Общий контейнер приложения: профили, секреты, Wi-Fi-предложения. */
     private val container get() = (application as App).container
 
+    /** Элементы выпадающего списка SSID: новые сети дописываются в конец, без пересортировки. */
+    private val ssidItems = ArrayList<String>()
+
     /** Адаптер выпадающего списка SSID найденных сетей. */
     private val ssidAdapter: ArrayAdapter<String> by lazy {
-        ArrayAdapter(this, android.R.layout.simple_list_item_1, ArrayList())
+        ArrayAdapter(this, android.R.layout.simple_list_item_1, ssidItems)
     }
+
+    /** Собственный выпадающий список SSID: не закрывается и не прыгает при добавлении сетей. */
+    private var ssidPopup: ListPopupWindow? = null
+
+    /** Показывать ли список по мере поступления результатов текущего цикла поиска. */
+    private var listOpenForScan = false
 
     /** Адаптер списка карточек роутеров. */
     private val profileAdapter: ArrayAdapter<String> by lazy {
@@ -107,24 +118,14 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Создаёт экран настроек, настраивает выпадающие списки и загружает карточки. */
     override fun onCreate(savedInstanceState: Bundle?) {
+        EarlyDiag.append(this, "settings_onCreate_start")
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
         ProbeLogger.event("settings_open", mapOf("sdk" to Build.VERSION.SDK_INT))
 
-        // Подключаем выпадающие списки SSID и карточек роутеров.
-        binding.etWifiSsid.setAdapter(ssidAdapter)
-        binding.etWifiSsid.setOnClickListener {
-            // Если поле пустое — сначала подставляем сеть, к которой телефон подключён сейчас.
-            // Это проще списка и работает без ожидания сканирования. Если текущую сеть прочитать
-            // нельзя, запрашиваем разрешения и запускаем обычный поиск.
-            if (binding.etWifiSsid.text.isNullOrBlank() && fillCurrentSsid()) return@setOnClickListener
-            if (ssidAdapter.count > 0) {
-                binding.etWifiSsid.showDropDown()
-            } else {
-                requestWifiScan()
-            }
-        }
+        // Список SSID открывается по нажатию на поле; наполняется только по кнопке обновления.
+        binding.etWifiSsid.setOnClickListener { toggleSsidPopup() }
         binding.etProfile.setAdapter(profileAdapter)
         binding.etProfile.setOnClickListener { binding.etProfile.showDropDown() }
         // Выбор другой карточки переключает поля формы на её значения.
@@ -132,16 +133,21 @@ class SettingsActivity : AppCompatActivity() {
             profiles.getOrNull(position)?.let { selectProfile(it) }
         }
 
-        // Поиск сетей и сохранение — основные действия экрана.
-        binding.btnScanWifi.setOnClickListener { requestWifiScan() }
+        // Обновление списка сетей — только по кнопке со значком; сохранение — основное действие.
+        binding.btnScanWifi.setOnClickListener {
+            listOpenForScan = true
+            requestWifiScan()
+        }
         binding.btnSave.setOnClickListener { save() }
 
         loadProfiles()
     }
 
-    /** Отменяет незавершённый поиск сетей, чтобы не держать корутину после закрытия экрана. */
+    /** Отменяет незавершённый поиск сетей и закрывает список, чтобы не держать окно после выхода. */
     override fun onDestroy() {
         scanJob?.cancel()
+        ssidPopup?.dismiss()
+        ssidPopup = null
         super.onDestroy()
     }
 
@@ -194,7 +200,8 @@ class SettingsActivity : AppCompatActivity() {
         )
         if (ssid == null) {
             updateScanStatus(
-                "Не удалось определить текущую сеть Wi-Fi. Нажмите «Найти сети Wi-Fi» или введите имя вручную."
+                "Не удалось определить текущую сеть Wi-Fi. Нажмите кнопку обновления рядом с полем, " +
+                    "чтобы выбрать сеть из списка, или введите имя вручную."
             )
             return false
         }
@@ -236,7 +243,7 @@ class SettingsActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------ Wi-Fi scan
 
-    /** Запрашивает разрешения (если нужно) и запускает поиск сетей. */
+    /** Запрашивает разрешения (если нужно) и запускает поиск сетей по кнопке обновления. */
     private fun requestWifiScan() {
         // Перед сканированием сбрасываем старую ошибку и проверяем оба разрешения:
         // геолокацию (startScan/getScanResults) и NEARBY_WIFI_DEVICES на Android 13+.
@@ -253,7 +260,7 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    /** Запускает сканирование и опрашивает результаты до появления сетей/таймаута. */
+    /** Запускает сканирование и 10 секунд динамически дополняет список новыми сетями. */
     private fun startWifiScan() {
         // Отменяем предыдущий поиск и проверяем доступность Wi-Fi и геолокации.
         scanJob?.cancel()
@@ -268,14 +275,17 @@ class SettingsActivity : AppCompatActivity() {
         )
         if (wifiManager == null) {
             updateScanStatus("Не удалось получить доступ к Wi-Fi.")
+            listOpenForScan = false
             return
         }
         if (!wifiManager.isWifiEnabled) {
             updateScanStatus("Wi-Fi выключен. Включите Wi-Fi и повторите поиск или введите имя сети вручную.")
+            listOpenForScan = false
             return
         }
         if (!isLocationEnabled()) {
             updateScanStatus("Геолокация выключена — Android не отдаёт список Wi-Fi сетей.")
+            listOpenForScan = false
             MaterialAlertDialogBuilder(this)
                 .setTitle("Включить геолокацию?")
                 .setMessage(
@@ -298,12 +308,18 @@ class SettingsActivity : AppCompatActivity() {
             wifiManager.startScan()
         } catch (e: SecurityException) {
             updateScanStatus("Нет разрешения на поиск Wi-Fi сетей. Введите имя сети вручную.")
+            listOpenForScan = false
             return
         }
 
-        // Опрашиваем scanResults до дедлайна: результат приходит асинхронно от системы.
+        // Если в списке уже есть сети, показываем его сразу, чтобы новые дописывались на глазах.
+        if (listOpenForScan && ssidItems.isNotEmpty()) {
+            showSsidPopup()
+        }
+
+        // Опрашиваем scanResults 10 секунд: новые сети дописываются в конец списка.
         scanJob = lifecycleScope.launch {
-            updateScanStatus("Поиск Wi-Fi сетей…")
+            updateScanStatus("Поиск Wi-Fi сетей… (10 с)")
             val deadline = SystemClock.elapsedRealtime() + SCAN_WAIT_MS
             var found: List<ScanResult> = emptyList()
             do {
@@ -317,47 +333,103 @@ class SettingsActivity : AppCompatActivity() {
 
             if (found.isEmpty()) {
                 updateScanStatus(
-                    if (started) {
-                        "Сети не найдены. Убедитесь, что Wi-Fi включён, или введите имя сети вручную."
-                    } else {
-                        "Android сейчас ограничил поиск сетей. Подождите немного и повторите или введите имя вручную."
+                    when {
+                        ssidItems.isNotEmpty() ->
+                            "Новых сетей не найдено. В списке уже ${ssidItems.size} — нажмите на поле SSID, чтобы выбрать."
+                        started ->
+                            "Сети не найдены. Убедитесь, что Wi-Fi включён, или введите имя сети вручную."
+                        else ->
+                            "Android сейчас ограничил поиск сетей. Подождите немного и повторите или введите имя вручную."
                     }
                 )
             } else {
-                @Suppress("DEPRECATION")
-                val count = found.map { it.SSID }.filter { it.isNotBlank() }.distinct().size
                 updateScanStatus(
-                    "Найдено сетей: $count. Выберите нужную из списка (нажмите на поле «Имя Wi-Fi сети») " +
-                        "или введите имя вручную."
+                    "В списке сетей: ${ssidItems.size}. Выберите нужную из выпадающего списка или введите имя вручную."
                 )
+                if (listOpenForScan && ssidItems.isNotEmpty()) {
+                    showSsidPopup()
+                }
             }
+            listOpenForScan = false
         }
     }
 
-    /** Сортирует найденные сети по уровню сигнала и ставит сохранённую сеть первой. */
+    /**
+     * Дописывает в выпадающий список только новые сети (которых в нём ещё нет).
+     * Уже показанные строки не удаляются и не пересортировываются, чтобы список не «прыгал»
+     * под пальцем; при этом ListPopupWindow не закрывается при обновлении адаптера.
+     */
     @Suppress("DEPRECATION")
     private fun applyScanResults(results: List<ScanResult>) {
-        val ssids = results
+        val found = results
             .asSequence()
             .filter { !it.SSID.isNullOrBlank() }
             .sortedByDescending { it.level }
             .map { it.SSID }
             .distinct()
             .toList()
-        if (ssids.isEmpty()) return
-        val saved = binding.etWifiSsid.text?.toString()?.trim().orEmpty()
-        val ordered = if (saved.isNotBlank() && saved in ssids) {
-            listOf(saved) + ssids.filter { it != saved }
-        } else {
-            ssids
-        }
-        ssidAdapter.clear()
-        ssidAdapter.addAll(ordered)
+        if (found.isEmpty()) return
+        val added = found.filter { it !in ssidItems }
+        if (added.isEmpty()) return
+        ssidItems.addAll(added)
         ssidAdapter.notifyDataSetChanged()
-        ProbeLogger.event("wifi_scan_results", mapOf("count" to ordered.size, "savedFirst" to (saved in ssids)))
-        if (binding.etWifiSsid.text.isNullOrBlank() && binding.etWifiSsid.hasFocus()) {
-            binding.etWifiSsid.showDropDown()
+        ProbeLogger.event(
+            "wifi_scan_results",
+            mapOf("count" to ssidItems.size, "added" to added.size),
+        )
+        if (listOpenForScan) showSsidPopup()
+    }
+
+    // ------------------------------------------------------- SSID dropdown
+
+    /** Открывает/закрывает выпадающий список найденных сетей по нажатию на поле SSID. */
+    private fun toggleSsidPopup() {
+        if (ssidPopup?.isShowing == true) {
+            ssidPopup?.dismiss()
+            listOpenForScan = false
+            return
         }
+        if (ssidAdapter.count == 0) {
+            updateScanStatus(
+                "Список сетей пуст. Нажмите кнопку обновления рядом с полем, чтобы найти сети, " +
+                    "или введите имя вручную."
+            )
+            return
+        }
+        showSsidPopup()
+    }
+
+    /** Показывает список найденных сетей под полем SSID, не закрывая его при обновлении. */
+    private fun showSsidPopup() {
+        if (ssidAdapter.count == 0 || isFinishing || isDestroyed) return
+        val popup = ssidPopup ?: ListPopupWindow(this).apply {
+            anchorView = binding.etWifiSsid
+            // Немодальный список: можно нажимать кнопку обновления, пока список открыт.
+            isModal = false
+            setAdapter(ssidAdapter)
+            height = ListPopupWindow.WRAP_CONTENT
+            setBackgroundDrawable(getDrawable(R.drawable.bg_dropdown_list))
+            setOnItemClickListener { _, _, position, _ ->
+                val ssid = ssidAdapter.getItem(position) ?: return@setOnItemClickListener
+                binding.etWifiSsid.setText(ssid)
+                binding.etWifiSsid.setSelection(ssid.length)
+                binding.tilWifiSsid.error = null
+                updateScanStatus("Выбрана сеть «$ssid». Введите пароль Wi-Fi и сохраните настройки.")
+                listOpenForScan = false
+                dismissSsidPopup()
+            }
+            setOnDismissListener {
+                if (ssidPopup?.isShowing != true) listOpenForScan = false
+            }
+        }.also { ssidPopup = it }
+        popup.anchorView = binding.etWifiSsid
+        popup.width = binding.etWifiSsid.width.takeIf { it > 0 } ?: ListPopupWindow.WRAP_CONTENT
+        if (!popup.isShowing) popup.show()
+    }
+
+    /** Закрывает выпадающий список SSID, если он открыт. */
+    private fun dismissSsidPopup() {
+        ssidPopup?.dismiss()
     }
 
     /** Показывает статус поиска сетей под кнопкой. */
@@ -550,9 +622,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private companion object {
         /** Сколько ждём появления результатов сканирования (система отдаёт их не мгновенно). */
-        const val SCAN_WAIT_MS = 6_000L
+        const val SCAN_WAIT_MS = 10_000L
 
         /** Как часто опрашиваем `scanResults`, пока идёт ожидание. */
-        const val SCAN_POLL_MS = 800L
+        const val SCAN_POLL_MS = 1_000L
     }
 }

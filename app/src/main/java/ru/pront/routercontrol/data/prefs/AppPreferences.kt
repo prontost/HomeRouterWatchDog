@@ -2,6 +2,8 @@ package ru.pront.routercontrol.data.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -11,7 +13,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Единственный DataStore приложения: общеприложенческие настройки. */
-private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "app_preferences")
+private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "app_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * Общеприложенческие настройки.

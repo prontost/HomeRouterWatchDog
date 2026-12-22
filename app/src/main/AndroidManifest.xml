@@ -56,17 +56,6 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- FileProvider для кнопки «Экспорт зондов» (только debug-сборка реально использует). -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.probes"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
         <!-- Приёмник будильника расписания: запускает foreground-службу действия. -->
         <receiver
             android:name=".schedule.ScheduleAlarmReceiver"

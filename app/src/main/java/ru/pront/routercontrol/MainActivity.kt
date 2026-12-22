@@ -32,7 +32,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.databinding.ActivityMainBinding
-import ru.pront.routercontrol.debug.ProbeLogger
+import ru.pront.routercontrol.debug.EarlyDiag
 import ru.pront.routercontrol.log.OperationLog
 import ru.pront.routercontrol.schedule.RepeatMode
 import ru.pront.routercontrol.schedule.ScheduleAction
@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Создаёт экран, подключает кнопки и начинает наблюдать за состоянием ViewModel. */
     override fun onCreate(savedInstanceState: Bundle?) {
+        EarlyDiag.append(this, "main_onCreate_start")
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -91,10 +92,10 @@ class MainActivity : AppCompatActivity() {
         // Отладочная панель доступна только в debug-сборке.
         if (BuildConfig.DEBUG) {
             binding.debugPanel.visibility = View.VISIBLE
-            binding.btnShareProbes.setOnClickListener { ProbeLogger.share(this) }
             binding.btnSimulate.setOnClickListener { runSimulation() }
         }
 
+        EarlyDiag.append(this, "main_onCreate_done")
         // Подписка на состояние ViewModel: перерисовываем экран только пока Activity видима.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {

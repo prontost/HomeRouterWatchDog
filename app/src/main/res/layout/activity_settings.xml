@@ -115,32 +115,42 @@
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
-        <!-- Поле SSID с выпадающим списком найденных сетей и ручным вводом. -->
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/tilWifiSsid"
-            style="@style/Widget.Material3.TextInputLayout.FilledBox.ExposedDropdownMenu"
+        <!-- Поле SSID и кнопка-значок обновления списка (без текста). -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:hint="Имя Wi-Fi сети (SSID)">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <com.google.android.material.textfield.MaterialAutoCompleteTextView
-                android:id="@+id/etWifiSsid"
-                android:layout_width="match_parent"
+            <com.google.android.material.textfield.TextInputLayout
+                android:id="@+id/tilWifiSsid"
+                style="@style/Widget.Material3.TextInputLayout.FilledBox"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:completionThreshold="1"
-                android:inputType="textNoSuggestions"
-                android:maxLines="1" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:layout_weight="1"
+                android:hint="Имя Wi-Fi сети (SSID)">
 
-        <!-- Кнопка запуска поиска Wi-Fi сетей. -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnScanWifi"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="Найти сети Wi-Fi" />
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/etWifiSsid"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textNoSuggestions"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <!-- Кнопка обновления списка: только пиктограмма из двух закруглённых стрелок. -->
+            <ImageButton
+                android:id="@+id/btnScanWifi"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Обновить список Wi-Fi сетей"
+                android:padding="12dp"
+                android:src="@drawable/ic_refresh"
+                android:tint="@color/primary" />
+        </LinearLayout>
 
         <!-- Статус поиска сетей: что найдено или какое разрешение нужно. -->
         <TextView
@@ -148,7 +158,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Нажмите «Найти сети Wi-Fi», чтобы выбрать сеть из списка, или введите имя вручную."
+            android:text="Нажмите кнопку обновления рядом с полем, чтобы загрузить список Wi-Fi сетей, или введите имя вручную."
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 

@@ -1,158 +1,177 @@
 package ru.pront.routercontrol.debug
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
-import androidx.core.content.FileProvider
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import ru.pront.routercontrol.BuildConfig
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Отладочные зонды (только debug-сборка).
- *
- * Зачем нужны:
- * - на реальных телефонах нет стабильного adb; зонды позволяют увидеть, что происходит
- *   в приложении, по файлу или по сети;
- * - каждое событие пишется одной JSON-строкой (JSONL) в `Android/data/.../files/probes/probe.log`;
- * - если при сборке задан `PROBE_ENDPOINT` (VPS по Tailscale), строка дублируется HTTP POST-ом;
- * - файл можно отправить вручную кнопкой «Экспорт зондов» через системное «Поделиться».
+ * Отладочные зонды (только debug-сборка). Локальных файлов на телефоне не создают:
+ * события уходят в реальном времени на отладочный бэкенд (VPS, Tailscale), где хранятся
+ * с ротацией не более 1000 записей. Последние события также держатся в памяти процесса
+ * для команды `probe` debug-моста.
  *
  * В release-сборке все методы — no-op: секреты и диагностика не утекают в продакшен.
  * В зонды никогда не попадают логины, пароли, cookie и тела запросов.
  */
 object ProbeLogger {
     private const val TAG = "HRWD-Probe"
-    private const val FILE_NAME = "probe.log"
-    private const val MAX_FILE_BYTES = 1_000_000L
-    private const val MAX_LINES_IN_MEMORY = 2_000
+    private const val MAX_LINES_IN_MEMORY = 1_000
+    private val JSON_MEDIA = "application/x-ndjson".toMediaType()
+    private val TEXT_MEDIA = "text/plain".toMediaType()
     /** Формат человекочитаемого времени в каждой строке зонда. */
     private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
 
-    /** Защищает буфер и файл от одновременной записи из разных потоков. */
+    /** Защищает буфер в памяти от одновременной записи из разных потоков. */
     private val lock = Any()
 
-    /** Application-контекст для пути к файлу; null, пока `attach` не вызван. */
-    private var appContext: Context? = null
+    /** Флаг, что стартовые события уже отправлены (attach вызывается из нескольких мест). */
+    @Volatile
+    private var attached = false
 
-    /** HTTP-клиент для отправки строк на VPS; создаётся один раз в `attach`. */
-    private var httpClient: OkHttpClient? = null
+    /** HTTP-клиент для асинхронной отправки строк на бэкенд. */
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .writeTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+    }
 
-    /** Последние строки в памяти (для быстрого просмотра/отладки без чтения файла). */
+    /** Быстрый клиент для синхронной отправки (boot/crash) — не должен задерживать старт. */
+    private val syncClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(800, TimeUnit.MILLISECONDS)
+            .writeTimeout(800, TimeUnit.MILLISECONDS)
+            .readTimeout(800, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /** Последние строки в памяти (для удалённого просмотра/отладки). */
     private val recent = ArrayDeque<String>()
 
-    /** Включает зонды; вызывается один раз из `App.onCreate`. В release ничего не делает. */
+    /** Корень URL бэкенда: PROBE_ENDPOINT без суффикса `/probe`. */
+    fun backendRoot(): String {
+        val endpoint = BuildConfig.PROBE_ENDPOINT.trim()
+        if (endpoint.isEmpty()) return ""
+        return endpoint.removeSuffix("/").removeSuffix("/probe")
+    }
+
+    /** Включает зонды; вызывается максимально рано (DiagInitProvider и App). */
     fun attach(context: Context) {
         if (!BuildConfig.DEBUG) return
         synchronized(lock) {
-            if (appContext != null) return
-            appContext = context.applicationContext
-            httpClient = OkHttpClient.Builder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .writeTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(2, TimeUnit.SECONDS)
-                .build()
+            if (attached) return
+            attached = true
         }
         event("app_start", mapOf("version" to BuildConfig.VERSION_NAME))
+        event("probe_attached", mapOf("backend" to backendRoot().isNotEmpty()))
     }
 
-    /**
-     * Записывает событие: имя + произвольные поля.
-     * Поля не должны содержать секреты — это ответственность вызывающего кода.
-     */
-    fun event(name: String, fields: Map<String, Any?> = emptyMap()) {
-        if (!BuildConfig.DEBUG) return
+    /** Собирает JSON-строку события. */
+    private fun makeJson(name: String, fields: Map<String, Any?>): String {
         val now = System.currentTimeMillis()
-        val json = JSONObject().apply {
+        return JSONObject().apply {
             put("ts", now)
             put("time", timeFormat.format(Date(now)))
             put("event", name)
             for ((key, value) in fields) put(key, value ?: JSONObject.NULL)
         }.toString()
+    }
 
+    /** Записывает событие в память и отправляет на бэкенд (асинхронно, без файлов на телефоне). */
+    fun event(name: String, fields: Map<String, Any?> = emptyMap()): String? {
+        if (!BuildConfig.DEBUG) return null
+        val json = makeJson(name, fields)
         synchronized(lock) {
             recent.addLast(json)
             while (recent.size > MAX_LINES_IN_MEMORY) recent.removeFirst()
-            val ctx = appContext ?: return
-            runCatching { appendToFile(ctx, json) }
-            Log.d(TAG, json)
-            sendToVps(json)
         }
-    }
-
-    /** Файл зондов (может ещё не существовать). */
-    fun probeFile(context: Context): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "probes/$FILE_NAME")
-
-    /** Возвращает содержимое файла зондов или пустую строку. */
-    fun readFile(context: Context): String =
-        runCatching { probeFile(context).takeIf { it.exists() }?.readText().orEmpty() }.getOrDefault("")
-
-    /** Очищает файл зондов (перед новым сценарием проверки). */
-    fun clear(context: Context) {
-        synchronized(lock) {
-            recent.clear()
-            runCatching { probeFile(context).delete() }
-        }
+        Log.d(TAG, json)
+        sendToVps(json)
+        return json
     }
 
     /**
-     * Открывает системный диалог «Поделиться» для файла зондов.
-     * Нужен, когда Tailscale/интернет недоступны и файл надо забрать вручную.
+     * Записывает событие в память и отправляет его синхронно (для критичных ранних меток:
+     * старт провайдера, падение). Таймаут короткий, чтобы не задерживать запуск.
      */
-    fun share(context: Context) {
-        if (!BuildConfig.DEBUG) return
-        val file = probeFile(context)
-        if (!file.exists()) {
-            file.parentFile?.mkdirs()
-            file.writeText("")
+    fun eventSync(name: String, fields: Map<String, Any?> = emptyMap()): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        val json = makeJson(name, fields)
+        synchronized(lock) {
+            recent.addLast(json)
+            while (recent.size > MAX_LINES_IN_MEMORY) recent.removeFirst()
         }
-        val uri: Uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.probes",
-            file,
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "HomeRouterWatchDog probes")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Отправить зонды"))
+        Log.d(TAG, json)
+        return postSync("/probe", json, JSON_MEDIA)
     }
 
-    /** Дописывает JSON-строку в файл; при превышении лимита файл пересоздаётся. */
-    private fun appendToFile(context: Context, line: String) {
-        val file = probeFile(context)
-        file.parentFile?.mkdirs()
-        if (file.exists() && file.length() > MAX_FILE_BYTES) {
-            file.writeText("")
-        }
-        file.appendText(line + "\n")
+    /** Синхронно отправляет отчёт о падении на `/crash`. */
+    fun sendCrashSync(report: String): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        return postSync("/crash", report, TEXT_MEDIA)
     }
 
-    /** Асинхронно отправляет строку на VPS, если адрес задан при сборке. */
+    /** Последние строки зондов из памяти (для удалённого dump через мост). */
+    fun dumpRecent(limit: Int = 200): List<String> =
+        synchronized(lock) { recent.toList().takeLast(limit) }
+
+    /** Адрес бэкенда по пути или пусто. */
+    private fun urlFor(path: String): String {
+        val root = backendRoot()
+        return if (root.isEmpty()) "" else root + path
+    }
+
+    private fun postSync(path: String, body: String, media: okhttp3.MediaType): Boolean {
+        val url = urlFor(path)
+        if (url.isEmpty()) return false
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
+                .post(body.toRequestBody(media))
+                .build()
+            // Сетевой вызов нельзя делать в главном потоке (NetworkOnMainThreadException),
+            // поэтому выполняем его в отдельном потоке и коротко ждём завершения.
+            var ok = false
+            val worker = Thread({
+                ok = runCatching {
+                    syncClient.newCall(request).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+            }, "hrwd-probe-sync")
+            worker.start()
+            worker.join(1800)
+            ok
+        }.getOrDefault(false)
+    }
+
+    /** Очищает буфер зондов в памяти (файлов на телефоне нет). */
+    fun clear() {
+        synchronized(lock) { recent.clear() }
+    }
+
+    /** Асинхронно отправляет строку на бэкенд, если адрес задан при сборке. */
     private fun sendToVps(line: String) {
-        val endpoint = BuildConfig.PROBE_ENDPOINT
-        if (endpoint.isBlank()) return
-        val client = httpClient ?: return
+        val url = urlFor("/probe")
+        if (url.isEmpty()) return
         runCatching {
             val request = Request.Builder()
-                .url(endpoint)
-                .post(line.toRequestBody("application/x-ndjson".toMediaType()))
+                .url(url)
+                .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
+                .post(line.toRequestBody(JSON_MEDIA))
                 .build()
-            client.newCall(request).enqueue(object : okhttp3.Callback {
+            httpClient.newCall(request).enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                    // VPS может быть недоступен (Tailscale выключен) — зонд остаётся в файле.
+                    // Бэкенд недоступен (Tailscale выключен) — событие остаётся в памяти.
                 }
 
                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {

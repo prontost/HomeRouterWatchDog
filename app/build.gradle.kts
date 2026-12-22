@@ -12,6 +12,8 @@ plugins {
 // Точка приёма зондов на VPS (Tailscale). По умолчанию пусто — зонды пишутся только в файл.
 // Задаётся при сборке: -PprobeEndpoint=http://100.x.x.x:8787/probe
 val probeEndpoint: String = (project.findProperty("probeEndpoint") as String?) ?: ""
+// Общий секрет debug-бэкенда зондов/команд (передаётся при сборке, в Git не хранится).
+val probeToken: String = (project.findProperty("probeToken") as String?) ?: ""
 
 // Параметры release-подписи берутся только из окружения: секреты не коммитятся.
 // Если переменных нет, release-сборка остаётся неподписанной (её нельзя установить),
@@ -29,13 +31,14 @@ android {
         applicationId = "ru.pront.routercontrol"
         minSdk = 26
         targetSdk = 34
-        // Версия 2.0.1 — автоподстановка SSID текущей сети и исправление разрешений Wi-Fi.
-        versionCode = 3
-        versionName = "2.0.1"
+        // Версия 2.0.7 — кнопка-обновление списка Wi-Fi, динамическое добавление сетей 10 с; без локальных файлов.
+        versionCode = 9
+        versionName = "2.0.7"
 
         // Поле доступно только в debug-сборке через BuildConfig.DEBUG; адрес зонда
         // подставляется при сборке, чтобы не хранить инфраструктурные адреса в коде.
         buildConfigField("String", "PROBE_ENDPOINT", "\"$probeEndpoint\"")
+        buildConfigField("String", "PROBE_TOKEN", "\"$probeToken\"")
     }
 
     signingConfigs {

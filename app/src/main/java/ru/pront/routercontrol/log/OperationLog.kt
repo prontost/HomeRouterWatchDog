@@ -62,7 +62,7 @@ object OperationLog {
         synchronized(lock) {
             if (repository != null) return
             repository = repo
-            val loaded = runBlocking { repo.latest(MAX_ENTRIES) }
+            val loaded = runCatching { runBlocking { repo.latest(MAX_ENTRIES) } }.getOrDefault(emptyList())
             if (_lines.value.isEmpty()) {
                 _lines.value = loaded.map { LogEntry(it.timeText, it.text, it.profileId) }
             }

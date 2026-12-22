@@ -1,22 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Только debug-сборка: FileProvider зондов делаем экспортируемым, чтобы оператор мог
-  забрать probe.log с телефона через Termux/content без участия пользователя.
-  В release-манифесте провайдер остаётся закрытым (exported=false).
+  Только debug-сборка:
+  - DiagInitProvider ставит обработчик падений до App.onCreate;
+  - DebugDumpReceiver позволяет удалённо (am broadcast из Termux) отправить метку дампа;
+  - SettingsActivity экспортируется для удалённого запуска через am start из Termux.
+  Локальных файлов отладки приложение не пишет: только бэкенд (ротация до 1000 записей).
+  В release-манифесте ничего этого нет.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.probes"
+        <!-- Debug: настройки можно открыть удалённо через am start из Termux. -->
+        <activity
+            android:name=".SettingsActivity"
             android:exported="true"
-            android:grantUriPermissions="true"
-            tools:replace="android:exported">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
+            tools:replace="android:exported" />
+
+        <provider
+            android:name=".debug.DiagInitProvider"
+            android:authorities="${applicationId}.diaginit"
+            android:exported="false" />
+
+        <receiver
+            android:name=".debug.DebugDumpReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="ru.pront.routercontrol.action.DEBUG_DUMP" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
