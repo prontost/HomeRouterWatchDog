@@ -14,7 +14,7 @@
 - **Журнал:** конкретные строки о Wi-Fi, HTTP-методе/коде/времени ответа, состоянии роутера, причине невыполнения и замене действия; хранится в Room, без паролей и токенов.
 - **Профили роутеров:** карточка роутера (`RouterProfile`) в Room + выпадающий список выбора в настройках; общеприложенческий только активный профиль (DataStore). Драйверы моделей подключаются через `RouterDriver` (сейчас `H734GpDriver`), капча и её шаблоны принадлежат драйверу H734GP.
 - **Секреты:** логин/пароль роутера и пароль Wi-Fi шифруются Android Keystore (AES-256/GCM); старые данные переносятся миграцией.
-- **Отладочные зонды и симуляция (только debug):** JSONL-файл зондов + экспорт через «Поделиться» + опциональная отправка на VPS; кнопка «Симуляция» прогоняет сценарии с фейковыми Wi-Fi/драйвером.
+- **Отладочные зонды и симуляция (только debug):** события, ранние метки старта, краш-отчёты и ответы на команды уходят в реальном времени на отладочный HTTP-бэкенд на VPS (Tailscale); на телефоне локальные отладочные файлы не создаются. Бэкенд хранит JSONL с ротацией до 1000 записей. В debug-сборке на главном экране есть кнопка «Симуляция» (фейковые Wi-Fi/драйвер, сценарии normal/slow_router/wifi_missing/other_network/replaced).
 
 ## Устройство и требования
 
@@ -54,17 +54,23 @@ export HRWD_KEY_PASSWORD=...
 
 Ключ и пароли хранятся в `gdrive:!projects/notes/secrets/HomeRouterWatchDog/`; CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_KEYSTORE_BASE64`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`.
 
-### Отладочные зонды на VPS
+### Отладочный бэкенд на VPS
+
+Код бэкенда, CLI оператора и systemd-юнит лежат в репозитории: [`debug-backend/`](debug-backend/README.md).
+На VPS они разворачиваются в `/root/hrwd/` (сервер слушает Tailscale-адрес `100.106.101.104:8787`).
+Токен в Git не хранится: он лежит на VPS в `/root/hrwd/token` и продублирован в
+`gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`.
 
 ```bash
-# на VPS: приёмник зондов (по умолчанию слушает Tailscale-адрес 100.106.101.104:8787)
-python3 scripts/probe_server.py --host 100.106.101.104 --port 8787 --file /tmp/hrwd-probes.jsonl
-
 # сборка debug APK с отправкой зондов на VPS
-./gradlew assembleDebug -PprobeEndpoint=http://100.106.101.104:8787/probe
+./gradlew assembleDebug \
+  -PprobeEndpoint=http://100.106.101.104:8787/probe \
+  -PprobeToken="$(cat /root/hrwd/token)"
 ```
 
-Файл зондов на телефоне: `Android/data/ru.pront.routercontrol/files/probes/probe.log`; кнопка «Экспорт зондов» на главном экране открывает системное «Поделиться». В зонды не попадают логины, пароли и cookie.
+Приложение не создаёт локальных отладочных файлов: все зонды и краш-отчёты идут на бэкенд.
+На VPS данные лежат в `/root/hrwd/data/` с ротацией до 1000 записей на файл. В зонды не
+попадают логины, пароли и cookie.
 
 ## Документация
 

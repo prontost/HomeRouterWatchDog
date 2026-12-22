@@ -1,0 +1,5 @@
+# Runtime secrets and data (never commit)
+token
+data/
+__pycache__/
+*.pyc

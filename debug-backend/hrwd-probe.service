@@ -1,0 +1,14 @@
+[Unit]
+Description=HomeRouterWatchDog debug probe/control backend
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /root/hrwd/server.py
+Restart=always
+RestartSec=2
+Environment=HRWD_BIND=100.106.101.104
+Environment=HRWD_PORT=8787
+
+[Install]
+WantedBy=multi-user.target
