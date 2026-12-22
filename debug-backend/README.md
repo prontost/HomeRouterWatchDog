@@ -5,7 +5,9 @@
 `hrwd-probe.service` и `/root/hrwd` удалены с VPS, а в репозитории оставлены исходники и
 эта инструкция для повторного развёртывания. Текущие адрес и токен по умолчанию
 зашиваются в **debug**-сборку APK автоматически из
-`/root/.secrets/HomeRouterWatchDog/backend.env` (рабочая копия секретов с Google Диска);
+`/root/.secrets/HomeRouterWatchDog/backend.env` (рабочая копия секретов с Google Диска,
+восстанавливается командой
+`rclone copy gdrive:!projects/Github/HomeRouterWatchDog/secrets/ /root/.secrets/HomeRouterWatchDog/`);
 в приложении их можно переопределить без пересборки. Release-сборка отладки и бэкенда
 не содержит.
 Приложение не пишет отладочных файлов на телефоне: зонды, ранние метки старта, краш-отчёты

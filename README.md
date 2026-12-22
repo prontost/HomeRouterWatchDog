@@ -22,7 +22,9 @@
 | **release** | `ru.pront.routercontrol` | `2.2.0` (`versionCode 13`) | Production: только обычный функционал, без отладочного кода, бэкенда, токенов, скрытого диалога и симуляции |
 | **debug** | `ru.pront.routercontrol.debug` | `2.2.0-debug` (`versionCode 13`) | Для разработки: ставится рядом с release; содержит отладочный пакет, скрытый жест/диалог, симуляцию и встроенные по умолчанию адрес/токен бэкенда |
 
-Отображаемое имя приложения в обоих вариантах — **«Управление интернетом»**. `minSdk 26` (Android 8.0+), `targetSdk/compileSdk 34`; проверено на Samsung Galaxy A30 (Android 11) и S23+ (Android 16).
+Отображаемое имя приложения в обоих вариантах — **«Управление интернетом»**, поэтому в списке приложений их различает только package: release — `ru.pront.routercontrol`, debug — `ru.pront.routercontrol.debug`. `minSdk 26` (Android 8.0+), `targetSdk/compileSdk 34`; проверено на Samsung Galaxy A30 (Android 11) и S23+ (Android 16).
+
+> **Обновление со старой 2.1.0:** в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и содержали отладочный код в общем `main`. Если новая release-сборка 2.2.0 не ставится обновлением поверх старой (например, из-за смены ключа подписи) или после обновления осталась версия 2.1.0, удалите старое приложение и установите `HomeRouterWatchDog-2.2.0.apk` заново. Проверить установленную версию на телефоне через Termux: `pm list packages --show-versioncode | grep routercontrol` (должно быть `versionCode:13`).
 
 ### Секретный отладочный режим (только debug)
 
@@ -32,7 +34,16 @@
 
 ## Сборка
 
-Linux/VPS (JDK 17, Android SDK; постоянные ключи и секреты синхронизируются с Google Диска в `/root/.secrets/HomeRouterWatchDog/`):
+Linux/VPS (JDK 17, Android SDK `/opt/android-sdk`, Gradle wrapper 8.7). Постоянные ключи и секреты хранятся в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`; перед сборкой восстановите рабочую копию:
+
+```bash
+mkdir -p /root/.secrets/HomeRouterWatchDog
+chmod 700 /root/.secrets/HomeRouterWatchDog
+rclone copy gdrive:!projects/Github/HomeRouterWatchDog/secrets/ /root/.secrets/HomeRouterWatchDog/
+chmod 600 /root/.secrets/HomeRouterWatchDog/*
+```
+
+Сборка и тесты (JDK 17, Android SDK `/opt/android-sdk`):
 
 ```bash
 set -a
@@ -45,8 +56,10 @@ export ANDROID_HOME=/opt/android-sdk
 export ANDROID_SDK_ROOT=/opt/android-sdk
 
 cd /tmp/opencode/HomeRouterWatchDog
-./gradlew testDebugUnitTest assembleRelease assembleDebug --console=plain
+./gradlew clean testDebugUnitTest testReleaseUnitTest assembleRelease assembleDebug --console=plain
 ```
+
+Тесты: в debug — 30 (включая `DebugConfigTest`), в release — 28 (только общие JVM-тесты капчи, протокола, расписания и правил операций).
 
 Результаты:
 
@@ -74,7 +87,28 @@ cd /tmp/opencode/HomeRouterWatchDog
 - release: `HRWD_KEYSTORE_FILE`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`;
 - debug: `HRWD_DEBUG_KEYSTORE_FILE`, `HRWD_DEBUG_KEYSTORE_PASSWORD`, `HRWD_DEBUG_KEY_ALIAS`, `HRWD_DEBUG_KEY_PASSWORD`.
 
-CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_KEYSTORE_BASE64`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`; для debug-подписи в CI могут использоваться `HRWD_DEBUG_*`.
+CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_KEYSTORE_BASE64`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`; для постоянной debug-подписи в CI используются `HRWD_DEBUG_KEYSTORE_BASE64`, `HRWD_DEBUG_KEYSTORE_PASSWORD`, `HRWD_DEBUG_KEY_ALIAS`, `HRWD_DEBUG_KEY_PASSWORD`. В CI без локальной папки секретов адрес/токен бэкенда в debug-сборке остаются пустыми, если не задать `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN`; для локальной сборки они берутся из `backend.env`/`probe-token.txt`.
+
+### Проверка APK перед публикацией
+
+```bash
+BT=/opt/android-sdk/build-tools/34.0.0
+
+# Package/version/label: release — ru.pront.routercontrol 2.2.0, debug — ru.pront.routercontrol.debug 2.2.0-debug
+$BT/aapt2 dump badging app/build/outputs/apk/release/app-release.apk | grep -E '^package:|^application-label:'
+$BT/aapt2 dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E '^package:|^application-label:'
+
+# Подписи: release — C5:0D:0A:...:45:E2 (CN=HomeRouterWatchDog), debug — AE:8E:97:...:11:D7
+$BT/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -E 'DN|SHA-256'
+$BT/apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -E 'DN|SHA-256'
+
+# Release не должен содержать отладочный код/строки/токен/endpoint (вывод пустой)
+TOKEN=$(tr -d '\r\n' < /root/.secrets/HomeRouterWatchDog/probe-token.txt)
+for d in $(unzip -Z1 app/build/outputs/apk/release/app-release.apk 'classes*.dex'); do
+  unzip -p app/build/outputs/apk/release/app-release.apk "$d" | grep -aoE 'DebugConfig|DiagInitProvider|DebugDumpReceiver|Отладочный режим|DEFAULT_PROBE|100\.106\.101\.104' | sort -u || true
+  if unzip -p app/build/outputs/apk/release/app-release.apk "$d" | grep -qaF "$TOKEN"; then echo "TOKEN FOUND in $d"; fi
+done
+```
 
 ## Документация
 

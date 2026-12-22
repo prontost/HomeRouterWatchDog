@@ -17,6 +17,7 @@
   - **release** — `ru.pront.routercontrol`, `versionName 2.2.0` (`versionCode 13`), постоянная release-подпись (`hrwd-release`); только production-код: без `debug/`, бэкенда, токенов, скрытого диалога, симуляции, debug-панели и раннего перехвата падений;
   - **debug** — `ru.pront.routercontrol.debug`, `versionName 2.2.0-debug` (`versionCode 13`), постоянная debug-подпись (`hrwd-debug`), ставится рядом с release; содержит весь отладочный пакет, скрытый жест/диалог, симуляцию, debug-мост и зашитые адрес/токен бэкенда по умолчанию.
 - **Доставка APK (только Google Drive):** готовая пара кладётся в `gdrive:!projects/Github/HomeRouterWatchDog/` (папка проекта Github на Диске) под именами `HomeRouterWatchDog-<version>.apk` (release) и `HomeRouterWatchDog-<version>-debug.apk` (debug); устаревшие APK из этой папки удаляются. На телефон в `~/storage/shared/Download/HomeRouterWatchDog/` APK больше не складывать — только централизованная папка проекта на Диске.
+- **Обновление со старой 2.1.0:** в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и отладочный код в общем `main`. Если release 2.2.0 не установился обновлением поверх старой версии или после обновления осталась 2.1.0 (`versionCode 12`), удалить старое приложение и поставить `HomeRouterWatchDog-2.2.0.apk` заново. Проверка на телефоне через Termux: `pm list packages --show-versioncode | grep routercontrol` → для 2.2.0 `versionCode:13`; release имеет package `ru.pront.routercontrol`, debug — `ru.pront.routercontrol.debug` (отображаемое имя у обоих одинаковое — «Управление интернетом»).
 - **Профили и настройки:** в Room хранятся `router_profiles`, `schedule_actions` (FK → профиль, CASCADE), `operation_logs`; в DataStore — только `active_profile_id`. В настройках сверху выпадающий список карточек (сейчас одна), ниже — поля выбранной карточки. Добавления/удаления карточек в UI нет, но схема БД к нему готова.
 - **Секреты:** логин/пароль роутера и пароль Wi-Fi шифруются Android Keystore (AES-256/GCM) в `KeystoreSecretStore` (`SharedPreferences("router_secrets_v2")`); старые plaintext-данные переносятся одноразовой миграцией `LegacyMigration` и больше не читаются.
 - **Операции:** ручные и плановые действия идут через `OperationService` (foreground) → `OperationCoordinator`. Любое новое действие отменяет/заменяет предыдущее (кнопки «Отменить» нет). Фиксированного таймаута перезагрузки нет: ожидание длится до достижения цели или нового действия. Wi-Fi ожидается по событию `NetworkCallback` (`WifiPresence.awaitWifi`) с редким «пинком» сканированию (`WifiAutoConnect.nudgeReconnect`, интервал `wifiNudgeIntervalSec`), без счётчика попыток.
@@ -233,7 +234,14 @@ app/src/main/java/ru/pront/routercontrol/
 ### Сборка, тесты, артефакты
 
 - Стек: Kotlin 1.9.24, Android Gradle Plugin 8.5.2, Gradle 8.7, JDK 17, `compileSdk = 34`, `minSdk = 26` (Android 8.0+), `targetSdk = 34`. ViewBinding. Зависимости: `androidx.core:core-ktx:1.13.1`, `appcompat:1.7.0`, `material:1.12.0`, `constraintlayout:2.1.4`, `lifecycle-runtime-ktx`/`lifecycle-viewmodel-ktx:2.8.3`, `activity-ktx:1.9.0`, `kotlinx-coroutines-android:1.8.1`, `okhttp:4.12.0`; тесты — `junit:4.13.2`, `org.json:json:20231013`.
-- Актуальная сборка на VPS (JDK 17, Android SDK):
+- Восстановление секретов из Google Диска в рабочую копию на VPS (в Git не попадают):
+  ```bash
+  mkdir -p /root/.secrets/HomeRouterWatchDog
+  chmod 700 /root/.secrets/HomeRouterWatchDog
+  rclone copy gdrive:!projects/Github/HomeRouterWatchDog/secrets/ /root/.secrets/HomeRouterWatchDog/
+  chmod 600 /root/.secrets/HomeRouterWatchDog/*
+  ```
+- Актуальная сборка и тесты на VPS (JDK 17, Android SDK `/opt/android-sdk`):
   ```bash
   set -a
   . /root/.secrets/HomeRouterWatchDog/release.env
@@ -242,14 +250,19 @@ app/src/main/java/ru/pront/routercontrol/
   cd /tmp/opencode/HomeRouterWatchDog
   JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
   ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk \
-    ./gradlew testDebugUnitTest assembleRelease assembleDebug --console=plain
+    ./gradlew clean testDebugUnitTest testReleaseUnitTest assembleRelease assembleDebug --console=plain
   ```
+  Тесты: debug — 30 (включая `DebugConfigTest` из `src/testDebug`), release — 28 (общие JVM-тесты из `src/test`). При переносе исходников между source sets/ресурсами при необходимости помогает `clean`.
 - Результаты: `app/build/outputs/apk/release/app-release.apk` (release, `ru.pront.routercontrol`, `2.2.0`) и `app/build/outputs/apk/debug/app-debug.apk` (debug, `ru.pront.routercontrol.debug`, `2.2.0-debug`).
 - **Публикация:** только в `gdrive:!projects/Github/HomeRouterWatchDog/`:
   - `HomeRouterWatchDog-2.2.0.apk` — release;
   - `HomeRouterWatchDog-2.2.0-debug.apk` — debug.
   Старые APK из папки проекта на Диске удалять. В `~/storage/shared/Download/HomeRouterWatchDog/` на телефоне APK не складывать.
-- Проверка перед публикацией: `apksigner verify --print-certs`, `aapt2 dump badging`, отсутствие в release строк `DEFAULT_PROBE`/`100.106.101.104`/токена/`DebugConfig`/`DiagInitProvider`, подпись release ключом `hrwd-release` (`C5:0D:...:45:E2`), debug — ключом `hrwd-debug` (`AE:8E:...:11:D7`).
+- Проверка перед публикацией (`BT=/opt/android-sdk/build-tools/34.0.0`):
+  - `$BT/aapt2 dump badging ... | grep -E '^package:|^application-label:'` — package/version/label и `minSdk 26`/`targetSdk 34`;
+  - `$BT/apksigner verify --print-certs ...` — подпись release ключом `hrwd-release` (`C5:0D:0A:...:45:E2`), debug — ключом `hrwd-debug` (`AE:8E:97:...:11:D7`);
+  - `aapt2 dump xmltree ... --file AndroidManifest.xml` — в release `SettingsActivity` не экспортирована, нет `DiagInitProvider`/`DebugDumpReceiver`; в debug они есть;
+  - содержимое `classes*.dex` release не содержит `DEFAULT_PROBE`, endpoint `100.106.101.104`, токена, `DebugConfig`/`DiagInitProvider`/`DebugDumpReceiver`-подобных debug-классов и строки «Отладочный режим»; готовый цикл проверки — в `README.md`, раздел «Проверка APK перед публикацией».
 - Секреты: централизованно `gdrive:!projects/Github/HomeRouterWatchDog/secrets/` (`release.keystore`, `release.env`, `release.keystore.base64`, `debug.keystore`, `debug.env`, `debug.keystore.base64`, `backend.env`, `probe-token.txt`, `README.txt`); рабочая копия `/root/.secrets/HomeRouterWatchDog/`.
 - Исторический Windows-скрипт `scripts/build.ps1` оставлен для локальной сборки на рабочей станции автора.
 - Отладочный бэкенд по требованию владельца удалён с VPS (`hrwd-probe.service` удалён, `/root/hrwd` удалён); исходники и инструкция повторного развёртывания — `debug-backend/README.md`.
@@ -292,7 +305,7 @@ app/src/main/java/ru/pront/routercontrol/
 5. Для проверки расписания без влияния на роутер использовать временную подмену `base_url` на недоступный адрес (`http://127.0.0.1:9`) через `run-as`/бэкап `shared_prefs`, обязательно делать `am force-stop` перед восстановлением файлов (SharedPreferences кэшируются в памяти процесса) и возвращать исходные настройки/расписание/журнал.
 6. **Не трогать посторонние файлы** в рабочей папке (например, `CU_Travel_*.md` — не относится к проекту; не коммитить и не удалять).
 7. Сохранять русскоязычный интерфейс, стиль Material 3, существующие паттерны (ViewBinding, StateFlow, ViewModel, `OperationLog`, `OperationGate`).
-8. После изменений: сборка на VPS (`testDebugUnitTest assembleRelease assembleDebug`) должна завершаться `BUILD SUCCESSFUL`, все тесты — проходить; при изменении поведения обновлять `AGENTS.md`/`README.md`/`docs/HANDOVER.md`, а готовые APK публиковать только в `gdrive:!projects/Github/HomeRouterWatchDog/`, удаляя устаревшие файлы оттуда (не в телефонные загрузки).
+8. После изменений: сборка на VPS (`clean testDebugUnitTest testReleaseUnitTest assembleRelease assembleDebug`) должна завершаться `BUILD SUCCESSFUL`, все тесты — проходить (30 debug / 28 release); при изменении поведения обновлять `AGENTS.md`/`README.md`/`docs/HANDOVER.md`, а готовые APK публиковать только в `gdrive:!projects/Github/HomeRouterWatchDog/`, удаляя устаревшие файлы оттуда (не в телефонные загрузки).
 9. Не хардкодить учётные данные, адреса и пароли; всё пользовательское — в настройках. Не логировать чувствительные данные.
 10. Помнить об ограничениях Android: foreground-service `dataSync`, точные будильники (Android 12+), оптимизация батареи, доступ к location из фоновой foreground-службы, ограничения сканирования Wi-Fi.
 
