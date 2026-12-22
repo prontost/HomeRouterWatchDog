@@ -70,7 +70,7 @@ class AppContainer(context: Context) {
     /** Планировщик расписания (AlarmManager). */
     val scheduleManager = ScheduleManager(app, schedules, profiles)
 
-    /** Отладочная симуляция сценариев (только debug). */
+    /** Отладочная симуляция сценариев (только при включённом отладочном режиме владельца). */
     val simulation = DebugSimulation()
 
     /**

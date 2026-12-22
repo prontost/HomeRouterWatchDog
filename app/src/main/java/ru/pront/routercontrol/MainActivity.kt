@@ -32,7 +32,11 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.databinding.ActivityMainBinding
+import ru.pront.routercontrol.debug.CrashReporter
+import ru.pront.routercontrol.debug.DebugBridge
+import ru.pront.routercontrol.debug.DebugConfig
 import ru.pront.routercontrol.debug.EarlyDiag
+import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.log.OperationLog
 import ru.pront.routercontrol.schedule.RepeatMode
 import ru.pront.routercontrol.schedule.ScheduleAction
@@ -46,7 +50,7 @@ import java.time.ZoneId
  *
  * Отвечает только за отображение состояния из [MainViewModel] и запуск действий:
  * подтверждение ручных операций, добавление/удаление расписания, очистка журнала,
- * переход в настройки и отладочные кнопки (только debug).
+ * переход в настройки и отладочные кнопки (только при включённом отладочном режиме владельца).
  * Вся бизнес-логика находится в координаторе и репозиториях.
  */
 class MainActivity : AppCompatActivity() {
@@ -89,11 +93,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnAddSchedule.setOnClickListener { showAddScheduleDialog() }
         binding.btnSchedulePermissions.setOnClickListener { openSchedulePermissionSettings() }
 
-        // Отладочная панель доступна только в debug-сборке.
-        if (BuildConfig.DEBUG) {
-            binding.debugPanel.visibility = View.VISIBLE
-            binding.btnSimulate.setOnClickListener { runSimulation() }
-        }
+        // Отладочная панель видна только при включённом секретном режиме владельца.
+        renderDebugPanel()
 
         EarlyDiag.append(this, "main_onCreate_done")
         // Подписка на состояние ViewModel: перерисовываем экран только пока Activity видима.
@@ -110,11 +111,35 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onResume() {
         super.onResume()
+        // Возвращаясь из настроек, перечитываем видимость отладочной панели (режим могли включить).
+        renderDebugPanel()
         lifecycleScope.launch {
             runCatching { container.scheduleManager.ensureInitialized() }
             renderSchedule()
         }
         viewModel.refreshStatus()
+    }
+
+    /** Показывает/скрывает отладочную панель по runtime-флагу секретного режима владельца. */
+    private fun renderDebugPanel() {
+        val enabled = DebugConfig.isEnabled
+        binding.debugPanel.visibility = if (enabled) View.VISIBLE else View.GONE
+        binding.btnSimulate.setOnClickListener {
+            if (DebugConfig.isEnabled) runSimulation() else renderDebugPanel()
+        }
+        // Явный возврат из отладочного режима в обычный: панель видна только пока режим включён.
+        binding.btnExitDebugMode.setOnClickListener { exitDebugMode() }
+    }
+
+    /** Выключает отладочный режим, останавливает мост/зонды/перехват падений и скрывает панель. */
+    private fun exitDebugMode() {
+        val app = applicationContext
+        DebugConfig.clear(app)
+        DebugBridge.stop()
+        ProbeLogger.reconfigure(app)
+        CrashReporter.uninstall()
+        renderDebugPanel()
+        Toast.makeText(this, "Обычный режим включён", Toast.LENGTH_SHORT).show()
     }
 
     // ------------------------------------------------------------- main screen

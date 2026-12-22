@@ -36,6 +36,12 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                     container.scheduleManager.cancel(id)
                     return@launch
                 }
+                // Повторяющееся действие перепланируем сразу при срабатывании, до запуска службы:
+                // даже если процесс умрёт во время долгой операции, следующий запуск не потеряется.
+                if (found.second.repeatMode != RepeatMode.ONCE) {
+                    val firedAt = intent.getLongExtra(ScheduleManager.EXTRA_TRIGGER_AT, 0L)
+                    container.scheduleManager.scheduleAfterFire(found.second, firedAt)
+                }
                 val serviceIntent = Intent(app, OperationService::class.java).apply {
                     action = OperationService.ACTION_SCHEDULED
                     putExtra(OperationService.EXTRA_ACTION_ID, id)
@@ -43,12 +49,11 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                 try {
                     ContextCompat.startForegroundService(app, serviceIntent)
                 } catch (e: Exception) {
+                    // Следующий будильник уже стоит; остаётся записать ошибку запуска в журнал.
                     OperationLog.add(
                         "Расписание: не удалось запустить действие (${e.javaClass.simpleName})",
                         found.first,
                     )
-                    // Чтобы цепочка повторов не прервалась, планируем следующий запуск.
-                    container.scheduleManager.scheduleAction(found.second)
                 }
             } finally {
                 pending.finish()

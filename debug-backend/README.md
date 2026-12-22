@@ -1,60 +1,116 @@
 # Отладочный бэкенд HomeRouterWatchDog
 
-Отладочный бэкенд реального времени для debug-сборок приложения. Приложение не пишет
-отладочных файлов на телефоне: зонды, ранние метки старта, краш-отчёты и результаты команд
-уходят HTTP-запросами на VPS по Tailscale. На VPS события сохраняются в JSONL-файлы с
-ротацией — не более **1000 последних записей** на файл.
+Отладочный бэкенд реального времени для приложения. Он **не является постоянной
+инфраструктурой**: сервер можно развернуть заново на любом VPS (или удалить). Текущие
+адрес и токен по умолчанию зашиваются в сборку APK автоматически из `/root/hrwd/runtime.env`
+и `/root/hrwd/token` на VPS, а в приложении их можно переопределить без пересборки.
+Приложение не пишет отладочных файлов на телефоне: зонды, ранние метки старта, краш-отчёты
+и результаты команд уходят HTTP-запросами на бэкенд по Tailscale. На VPS события
+сохраняются в JSONL-файлы с ротацией — не более **1000 последних записей** на файл.
 
 ## Состав
 
-- `server.py` — HTTP-сервер (порт `8787`, слушает Tailscale-адрес VPS).
+- `server.py` — HTTP-сервер (порт по умолчанию `8787`, адрес привязки из `HRWD_BIND`).
 - `hrwd` — CLI оператора: статус, события, краши, очередь команд debug-моста, запуск
-  приложения через Termux `am` по SSH.
-- `hrwd-probe.service` — systemd-юнит для автозапуска на VPS.
-- `token` и `data/` — runtime-секрет и данные, в Git **не коммитятся** (см. `.gitignore`).
+  приложения через Termux `am` по SSH. Берёт адрес из `runtime.env`, `HRWD_BASE` или
+  текущего Tailscale IP VPS; SSH-параметры телефона можно переопределить `HRWD_PHONE`,
+  `HRWD_SSH_KEY`, `HRWD_PKG`.
+- `hrwd-probe.service` — systemd-юнит с `EnvironmentFile=-/root/hrwd/runtime.env`.
+- `token`, `runtime.env` и `data/` — runtime-секрет, локальная привязка и данные; в Git
+  **не коммитятся**. Токен также продублирован в
+  `gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`.
+- `/root/hrwd/hrwd defaults` — печатает текущие `HRWD_DEFAULT_ENDPOINT` и
+  `HRWD_DEFAULT_TOKEN` (их сборка APK зашивает по умолчанию).
 
-## Развёртывание на VPS
+## Развёртывание на новом VPS (адрес не вшит в репозиторий/APK)
+
+Нужны Python 3 и работающий Tailscale на VPS и телефоне. Приложение в обычном режиме
+ничего не отправляет; отладочный режим и адрес с токеном включаются владельцем в скрытом
+экране настроек (см. ниже).
 
 ```bash
+# 1. Файлы бэкенда в /root/hrwd (путь фиксирован только для примера, его можно менять).
 sudo mkdir -p /root/hrwd
 sudo cp debug-backend/server.py /root/hrwd/server.py
 sudo cp debug-backend/hrwd /root/hrwd/hrwd
 sudo chmod +x /root/hrwd/server.py /root/hrwd/hrwd
 
-# Токен: 32 случайных символа; хранится также в
-# gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt
+# 2. Новый случайный токен (для нового VPS можно сгенерировать новый; обновите и в
+#    gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt, в Git не коммитить).
 python3 -c 'import secrets; print(secrets.token_urlsafe(24))' | sudo tee /root/hrwd/token >/dev/null
 sudo chmod 600 /root/hrwd/token
 
+# 3. Адрес привязки — Tailscale IP именно этого VPS, слушаем только его.
+TS_IP=$(tailscale ip -4 | head -n1)
+printf 'HRWD_BIND=%s\nHRWD_PORT=8787\n' "$TS_IP" | sudo tee /root/hrwd/runtime.env >/dev/null
+sudo chmod 600 /root/hrwd/runtime.env
+
+# 4. systemd-служба.
 sudo cp debug-backend/hrwd-probe.service /etc/systemd/system/hrwd-probe.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now hrwd-probe.service
 systemctl status hrwd-probe.service --no-pager
 ```
 
-Проверка:
+Проверка (подставьте адрес из `runtime.env` или используйте локальный CLI, который сам
+прочитает `runtime.env`/Tailscale IP):
 
 ```bash
-curl -s http://100.106.101.104:8787/status
+curl -s http://$(tailscale ip -4 | head -n1):8787/status
 /root/hrwd/hrwd status
 /root/hrwd/hrwd events 50
 ```
 
-## Сборка debug APK с бэкендом
+## Значения по умолчанию в APK
 
-Адрес и токен передаются только при сборке и не хранятся в репозитории:
+При сборке `assembleDebug`/`assembleRelease` Gradle автоматически читает:
 
-```bash
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export ANDROID_HOME=/opt/android-sdk
-TOKEN=$(cat /root/hrwd/token)
-./gradlew testDebugUnitTest assembleDebug \
-  -PprobeEndpoint=http://100.106.101.104:8787/probe \
-  -PprobeToken="$TOKEN"
-```
+- адрес — из `/root/hrwd/runtime.env` (`HRWD_BIND` + `HRWD_PORT`, получается
+  `http://<ip>:<port>`);
+- токен — из `/root/hrwd/token` (без пробелов/переводов строк).
 
-Без `-PprobeEndpoint` APK собирается, но зонды никуда не отправляются (локальных файлов
-на телефоне тоже нет). В release-сборке весь код зондов — no-op.
+Значения попадают в `BuildConfig.DEFAULT_PROBE_ENDPOINT` и
+`BuildConfig.DEFAULT_PROBE_TOKEN`. Переопределить источник при сборке можно
+Gradle-свойствами `-PhrwdDefaultEndpoint=... -PhrwdDefaultToken=...` или переменными
+окружения `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN` (приоритет выше файлов VPS).
+В Git токен не записывается. Дубликат токена:
+`gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`.
+
+**Новому агенту / при переносе бэкенда:** узнать текущие значения можно командами
+`/root/hrwd/hrwd defaults`, `cat /root/hrwd/runtime.env`, `cat /root/hrwd/token`; после
+развёртывания нового VPS обновите `runtime.env`/`token` там, пересоберите APK — новые
+значения зашьются по умолчанию. Либо сообщите владельцу новые адрес и токен, либо
+пропишите их в скрытом диалоге приложения.
+
+## Настройка приложения (обычно ничего вводить не нужно)
+
+В сборке уже есть адрес и токен по умолчанию, поэтому владельцу не нужно их вводить:
+
+1. В приложении: **Настройки** → **7 быстрых нажатий по заголовку «Настройки»** (в течение
+   5 секунд) — откроется служебный диалог «Отладочный режим».
+2. Включить «Включить отладочный режим» — поля адреса и токена уже заполнены дефолтами.
+3. Нажать «Сохранить». Настройки применяются сразу, без перезапуска и пересборки:
+   в фоне поднимаются зонды, перехват падений и debug-мост.
+
+Если бэкенд перенесён на другой VPS и APK ещё не пересобран, в этом же диалоге можно
+вручную заменить адрес (`http://<Tailscale-IP-нового-VPS>:8787`, суффикс `/probe`
+допустим — приложение нормализует) и токен (токен шифруется отдельным ключом Android
+Keystore, адрес хранится в SharedPreferences). Значения, совпадающие с дефолтом сборки,
+не сохраняются как override — после обновления APK с новыми дефолтами они подхватятся
+автоматически.
+
+Для возврата в обычный режим в диалоге есть кнопка **«Выйти в обычный режим»** (а на
+главном экране при включённой отладке — кнопка «Выйти в обычный режим» рядом с
+«Симуляцией»): она выключает и стирает настройки отладки, останавливает debug-мост,
+очищает зонды в памяти, снимает перехват падений и скрывает отладочную панель.
+«Стереть» в диалоге тоже полностью удаляет адрес/токен и выключает режим. При
+выключенном переключателе приложение не отправляет зонды, не перехватывает падения и
+не опрашивает сервер; локальных отладочных файлов на телефоне нет.
+
+При переносе бэкенда на другой VPS достаточно развернуть его там по шагам выше, обновить
+`/root/hrwd/runtime.env` и `/root/hrwd/token` на этом VPS и пересобрать APK (значения
+зашьются по умолчанию). Можно также переопределить адрес и токен в скрытом диалоге без
+пересборки. Старый сервер после этого можно выключить.
 
 ## API
 

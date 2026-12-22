@@ -16,3 +16,8 @@ Thumbs.db
 # Local logs and temporary files
 *.log
 *.tmp
+
+# Runtime-секреты отладочного бэкенда (лежат на VPS в /root/hrwd, в Git не попадают)
+debug-backend/runtime.env
+debug-backend/token
+debug-backend/data/

@@ -8,11 +8,13 @@ import ru.pront.routercontrol.BuildConfig
 
 /**
  * Debug-приёмник удалённого дампа через Termux (`am broadcast ... DEBUG_DUMP`).
- * Локальных файлов не пишет: отправляет метку и последние зонды из памяти на бэкенд.
+ * Локальных файлов не пишет: отправляет метку и последние зонды из памяти на бэкенд,
+ * только если отладочный режим владельца включён.
  */
 class DebugDumpReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!BuildConfig.DEBUG) return
+        DebugConfig.ensureInit(context)
+        if (!DebugConfig.isEnabled) return
         val recentCount = ProbeLogger.dumpRecent(200).size
         ProbeLogger.event(
             "debug_dump",

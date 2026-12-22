@@ -223,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    host = os.environ.get('HRWD_BIND', '100.106.101.104')
+    # Адрес привязки задаётся при развёртывании (обычно Tailscale IP нового VPS).
+    # По умолчанию слушаем только localhost, чтобы случайно не открыть порт в интернет.
+    host = os.environ.get('HRWD_BIND', '127.0.0.1')
     port = int(os.environ.get('HRWD_PORT', '8787'))
     srv = ThreadingHTTPServer((host, port), Handler)
     print(f'hrwd probe server on {host}:{port} (max_records={MAX_RECORDS})', flush=True)

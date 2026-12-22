@@ -4,11 +4,39 @@ import json, os, subprocess, sys, time, urllib.request, urllib.parse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 TOKEN = open(os.path.join(ROOT, 'token')).read().strip()
-BASE = os.environ.get('HRWD_BASE', 'http://100.106.101.104:8787')
 DATA = os.path.join(ROOT, 'data')
-PHONE = 'u0_a484@100.88.236.80'
-KEY = '/root/.ssh/id_ed25519'
-PKG = 'ru.pront.routercontrol'
+# Порт и адрес VPS не вшиты в репозиторий: читаем runtime.env, HRWD_BASE или Tailscale IP.
+def _runtime_env():
+    values = {}
+    path = os.path.join(ROOT, 'runtime.env')
+    try:
+        for line in open(path, encoding='utf-8'):
+            line = line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                k, v = line.split('=', 1)
+                values[k.strip()] = v.strip()
+    except FileNotFoundError:
+        pass
+    return values
+
+_runtime = _runtime_env()
+def _default_base():
+    if os.environ.get('HRWD_BASE'):
+        return os.environ['HRWD_BASE']
+    host = os.environ.get('HRWD_BIND') or _runtime.get('HRWD_BIND')
+    port = os.environ.get('HRWD_PORT') or _runtime.get('HRWD_PORT') or '8787'
+    if not host:
+        try:
+            host = subprocess.run(['tailscale', 'ip', '-4'], capture_output=True, text=True, timeout=5).stdout.strip().splitlines()[0]
+        except Exception:
+            host = '127.0.0.1'
+    return f'http://{host}:{port}'
+
+BASE = _default_base()
+# SSH-параметры телефона можно переопределить окружением; значения по умолчанию — для текущего S23+.
+PHONE = os.environ.get('HRWD_PHONE', 'u0_a484@100.88.236.80')
+KEY = os.environ.get('HRWD_SSH_KEY', '/root/.ssh/id_ed25519')
+PKG = os.environ.get('HRWD_PKG', 'ru.pront.routercontrol')
 
 
 def api(path, method='GET', body=None):
@@ -71,10 +99,14 @@ def wait_result(cmd_id, timeout=15):
 
 def main():
     if len(sys.argv) < 2:
-        print('usage: hrwd status|events [n]|follow|crashes|results|start [main|settings|dump]|stop|cmd <name> [json]|phone <shell>')
+        print('usage: hrwd status|events [n]|follow|crashes|results|start [main|settings|dump]|stop|cmd <name> [json]|defaults|phone <shell>')
         return
     a = sys.argv[1]
-    if a == 'status':
+    if a == 'defaults':
+        # Текущие адрес и токен, которые сборка APK зашивает по умолчанию из /root/hrwd.
+        print(f'HRWD_DEFAULT_ENDPOINT={BASE}')
+        print(f'HRWD_DEFAULT_TOKEN={TOKEN}')
+    elif a == 'status':
         print(json.dumps(api('/status'), indent=2))
     elif a == 'events':
         print_events(int(sys.argv[2]) if len(sys.argv) > 2 else 50)

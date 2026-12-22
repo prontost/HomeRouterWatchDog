@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Скрытый диалог отладки владельца (открывается только секретным жестом в настройках).
+  Адрес и токен по умолчанию уже зашиты в сборку и подставлены в поля; здесь их можно
+  переопределить при переносе сервера на другой VPS без пересборки APK. Пользовательский
+  токен шифруется Android Keystore в DebugConfig.
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <!-- Вертикальная форма отладочных настроек. -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <!-- Пояснение, что экран скрытый и не влияет на обычную работу при выключенном режиме. -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Служебный экран владельца. Адрес и токен по умолчанию уже подставлены из сборки; при переносе бэкенда на другой VPS укажите здесь новые значения. Пока переключатель выключен, приложение не отправляет зонды, не перехватывает падения и не опрашивает сервер."
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <!-- Главный секретный переключатель отладочного режима. -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchDebugEnabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Включить отладочный режим"
+            android:textColor="@color/text_primary" />
+
+        <!-- Адрес корня бэкенда: http://<tailscale-ip-vps>:8787 (суффикс /probe можно не писать). -->
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilDebugEndpoint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Адрес бэкенда (http://хост:8787)">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etDebugEndpoint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textUri"
+                android:maxLines="1" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <!-- Токен заголовка X-Hrwd-Token; хранится зашифрованным в Android Keystore. -->
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilDebugToken"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Токен бэкенда"
+            app:endIconMode="password_toggle">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etDebugToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="textPassword"
+                android:maxLines="1" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <!-- Служебная подпись с версией и подсказкой про хранение токена. -->
+        <TextView
+            android:id="@+id/tvDebugInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <!-- Явный возврат из отладочного режима в обычный без переустановки приложения. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnExitDebugMode"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Выйти в обычный режим" />
+    </LinearLayout>
+</ScrollView>

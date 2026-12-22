@@ -7,8 +7,11 @@ Wants=network-online.target
 ExecStart=/usr/bin/python3 /root/hrwd/server.py
 Restart=always
 RestartSec=2
-Environment=HRWD_BIND=100.106.101.104
-Environment=HRWD_PORT=8787
+# Адрес привязки и порт задаются на конкретном VPS в /root/hrwd/runtime.env:
+#   HRWD_BIND=<tailscale-ip-vps>
+#   HRWD_PORT=8787
+# Без файла сервер слушает только 127.0.0.1:8787 (безопасный fallback).
+EnvironmentFile=-/root/hrwd/runtime.env
 
 [Install]
 WantedBy=multi-user.target

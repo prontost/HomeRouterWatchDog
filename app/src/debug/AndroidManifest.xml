@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Только debug-сборка:
-  - DiagInitProvider ставит обработчик падений до App.onCreate;
+  Только debug-сборка (ускоренная ранняя инициализация; сам отладочный режим включается
+  секретным runtime-переключателем владельца в обоих типах сборки):
+  - DiagInitProvider ставит обработчик падений до App.onCreate, если режим включён;
   - DebugDumpReceiver позволяет удалённо (am broadcast из Termux) отправить метку дампа;
   - SettingsActivity экспортируется для удалённого запуска через am start из Termux.
   Локальных файлов отладки приложение не пишет: только бэкенд (ротация до 1000 записей).
-  В release-манифесте ничего этого нет.
+  В release-манифесте ничего этого нет, но runtime-режим работает и там.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">

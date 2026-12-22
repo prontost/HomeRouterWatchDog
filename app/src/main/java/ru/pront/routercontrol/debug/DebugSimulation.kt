@@ -8,7 +8,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ru.pront.routercontrol.BuildConfig
 import ru.pront.routercontrol.domain.InternetAction
 import ru.pront.routercontrol.domain.OperationRules
 import ru.pront.routercontrol.domain.SsidDecision
@@ -21,7 +20,7 @@ import ru.pront.routercontrol.router.SsidMismatchException
 import ru.pront.routercontrol.router.WanMode
 
 /**
- * Отладочная симуляция сценариев (только debug-сборка).
+ * Отладочная симуляция сценариев (только при включённом отладочном режиме владельца).
  *
  * Зачем:
  * - на реальном роутере нельзя быстро и безопасно воспроизвести «Wi-Fi пропал»,
@@ -36,8 +35,8 @@ class DebugSimulation {
 
     /** Запускает все сценарии и возвращает сводку; результат также пишется в журнал и зонды. */
     suspend fun runAll(): String {
-        // Защита от запуска в release-сборке: там зонды и симуляция не должны работать.
-        if (!BuildConfig.DEBUG) return "Симуляция доступна только в debug-сборке"
+        // Защита от запуска при выключенном отладочном режиме владельца.
+        if (!DebugConfig.isEnabled) return "Симуляция доступна только при включённом отладочном режиме"
         ProbeLogger.event("simulation_start")
         // Прогоняем все сценарии последовательно и собираем сводку для журнала/тоста.
         val lines = ArrayList<String>()

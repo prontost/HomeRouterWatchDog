@@ -9,6 +9,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.data.AppContainer
 import ru.pront.routercontrol.debug.CrashReporter
+import ru.pront.routercontrol.debug.DebugBridge
+import ru.pront.routercontrol.debug.DebugConfig
 import ru.pront.routercontrol.debug.EarlyDiag
 import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.log.OperationLog
@@ -43,6 +45,9 @@ class App : Application() {
     /** Самый ранний обработчик: фиксируем факт привязки контекста и ставим перехват падений. */
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        // Сначала читаем секретный runtime-флаг отладки: от него зависят все ранние метки.
+        // runCatching обязателен: ошибка отладочной инициализации не должна ломать запуск.
+        runCatching { DebugConfig.ensureInit(this) }
         EarlyDiag.append(this, "attachBaseContext_start")
         runCatching { CrashReporter.install(this) }
         runCatching { ProbeLogger.attach(this) }
@@ -53,13 +58,16 @@ class App : Application() {
     /** Инициализация процесса: падения/зонды → контейнер/миграция → журнал → фоновые задачи. */
     override fun onCreate() {
         super.onCreate()
+        runCatching { DebugConfig.ensureInit(this) }
         EarlyDiag.append(this, "app_onCreate_start")
         CrashReporter.install(this)
         ProbeLogger.attach(this)
         ProbeLogger.event("app_oncreate_start", mapOf("sdk" to Build.VERSION.SDK_INT))
+        // В release-манифесте нет debug-провайдера, поэтому мост стартует и из App.
+        runCatching { DebugBridge.start(this) }
         container = AppContainer(this)
         // Ошибка миграции/инициализации не должна ронять приложение: фиксируем её в зондах,
-        // а UI сам покажет, что данных нет. В release ProbeLogger/CrashReporter — no-op.
+        // а UI сам покажет, что данных нет. При выключенном отладочном режиме ProbeLogger/CrashReporter — no-op.
         runCatching { container.initialize() }
             .onFailure {
                 initError = it.stackTraceToString()

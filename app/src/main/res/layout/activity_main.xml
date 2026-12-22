@@ -366,22 +366,30 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Отладочные инструменты: видны только в debug-сборке (BuildConfig.DEBUG). -->
+        <!-- Отладочные инструменты: видны только при включённом секретном отладочном режиме владельца. -->
         <LinearLayout
             android:id="@+id/debugPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:visibility="gone">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSimulate"
                 style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:text="Симуляция"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnExitDebugMode"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Выйти в обычный режим"
                 android:textSize="12sp" />
         </LinearLayout>
 

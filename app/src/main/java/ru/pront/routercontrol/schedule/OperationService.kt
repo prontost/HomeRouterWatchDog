@@ -166,17 +166,16 @@ class OperationService : Service() {
         }
     }
 
-    /** После планового действия удаляет разовое или пересчитывает будильники повторяющегося. */
+    /**
+     * После планового действия удаляет разовое; повторяющееся перепланировано ещё
+     * в `ScheduleAlarmReceiver` сразу при срабатывании, поэтому его трогать не нужно.
+     */
     private suspend fun finishScheduled(app: App, intent: Intent?) {
         if (intent?.action != ACTION_SCHEDULED) return
         val actionId = intent.getLongExtra(EXTRA_ACTION_ID, -1L)
         val found = if (actionId > 0L) app.container.schedules.find(actionId) else null
-        val manager = app.container.scheduleManager
         if (found != null && found.second.repeatMode == RepeatMode.ONCE) {
-            manager.remove(actionId)
-        } else {
-            // Даже при ошибке планируем следующий запуск, чтобы расписание не «умерло».
-            manager.rescheduleAll()
+            app.container.scheduleManager.remove(actionId)
         }
     }
 

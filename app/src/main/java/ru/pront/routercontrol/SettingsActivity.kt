@@ -1,6 +1,7 @@
 package ru.pront.routercontrol
 
 import android.Manifest
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
@@ -21,10 +22,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.data.db.RouterProfile
-import ru.pront.routercontrol.debug.EarlyDiag
-import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.data.secrets.RouterCredentials
 import ru.pront.routercontrol.databinding.ActivitySettingsBinding
+import ru.pront.routercontrol.databinding.DialogDebugConfigBinding
+import ru.pront.routercontrol.debug.CrashReporter
+import ru.pront.routercontrol.debug.DebugBridge
+import ru.pront.routercontrol.debug.DebugConfig
+import ru.pront.routercontrol.debug.EarlyDiag
+import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.wifi.WifiAutoConnect
 import java.net.URI
 
@@ -39,6 +44,10 @@ import java.net.URI
  * Пароль роутера и пароль Wi-Fi при сохранении уходят в Keystore-хранилище и никогда
  * не пишутся в журнал/зонды. При сохранении Wi-Fi-сети обновляется системное предложение
  * автоподключения (`WifiAutoConnect.sync`).
+ *
+ * Скрытый жест владельца (7 нажатий по заголовку «Настройки» в течение 5 секунд) открывает
+ * служебный диалог отладочного режима: включение, runtime-адрес и токен бэкенда. Это
+ * позволяет перенести отладочный сервер на другой VPS и прописать новый адрес без пересборки.
  */
 class SettingsActivity : AppCompatActivity() {
     /** Привязка к XML-разметке экрана настроек. */
@@ -80,6 +89,12 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Отложенное действие после системного запроса разрешений. */
     private var pendingWifiAction: WifiPermissionAction? = null
+
+    /** Счётчик нажатий по заголовку для скрытого доступа к отладочному режиму владельца. */
+    private var secretTapCount = 0
+
+    /** Момент первого нажатия текущей серии (elapsedRealtime), чтобы жест не срабатывал случайно. */
+    private var secretTapWindowStart = 0L
 
     /**
      * Запрос разрешений для чтения текущего SSID и сканирования сетей.
@@ -132,6 +147,9 @@ class SettingsActivity : AppCompatActivity() {
         binding.etProfile.setOnItemClickListener { _, _, position, _ ->
             profiles.getOrNull(position)?.let { selectProfile(it) }
         }
+
+        // Скрытый жест владельца: 7 быстрых нажатий по заголовку открывают отладочные настройки.
+        binding.tvSettingsTitle.setOnClickListener { onSecretTitleTap() }
 
         // Обновление списка сетей — только по кнопке со значком; сохранение — основное действие.
         binding.btnScanWifi.setOnClickListener {
@@ -239,6 +257,127 @@ class SettingsActivity : AppCompatActivity() {
         binding.etLogin.setText(credentials.username)
         binding.etPassword.setText(credentials.password)
         binding.etWifiPassword.setText(credentials.wifiPassword)
+    }
+
+    // ------------------------------------------------------ скрытый отладочный режим
+
+    /**
+     * Считает нажатия по заголовку настроек. Семь нажатий за 5 секунд — секретный жест
+     * владельца; обычный пользователь не видит никаких кнопок отладки.
+     */
+    private fun onSecretTitleTap() {
+        val now = SystemClock.elapsedRealtime()
+        // Серия нажатий сбрасывается, если пауза между ними больше окна жеста.
+        if (secretTapCount == 0 || now - secretTapWindowStart > SECRET_TAP_WINDOW_MS) {
+            secretTapWindowStart = now
+            secretTapCount = 0
+        }
+        secretTapCount++
+        // При достижении порога открываем служебный диалог и сбрасываем счётчик.
+        if (secretTapCount >= SECRET_TAPS_REQUIRED) {
+            secretTapCount = 0
+            showDebugConfigDialog()
+        }
+    }
+
+    /**
+     * Служебный диалог владельца: переключатель отладочного режима, адрес и токен бэкенда.
+     * При сохранении настройки сразу применяются к работающему процессу (без пересборки):
+     * включаются/выключаются зонды, перехват падений и debug-мост, а мост подхватывает
+     * новый адрес/токен на следующей итерации.
+     */
+    private fun showDebugConfigDialog() {
+        val snapshot = DebugConfig.snapshot()
+        val dialogBinding = DialogDebugConfigBinding.inflate(layoutInflater)
+        dialogBinding.switchDebugEnabled.isChecked = snapshot.enabled
+        dialogBinding.etDebugEndpoint.setText(snapshot.backendRoot)
+        dialogBinding.etDebugToken.setText(snapshot.token)
+        dialogBinding.tvDebugInfo.text =
+            "Версия ${BuildConfig.VERSION_NAME}. Адрес и токен по умолчанию уже подставлены; " +
+                "пользовательские значения токена шифруются Android Keystore; локальных " +
+                "отладочных файлов на телефоне нет."
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Отладочный режим")
+            .setView(dialogBinding.root)
+            .setPositiveButton("Сохранить", null)
+            .setNegativeButton("Отмена", null)
+            .setNeutralButton("Стереть", null)
+            .create()
+
+        // Явная кнопка возврата: выключает отладку, стирает адрес/токен и останавливает мост/зонды.
+        dialogBinding.btnExitDebugMode.setOnClickListener {
+            DebugConfig.clear(applicationContext)
+            applyDebugConfigChange(enabled = false)
+            Toast.makeText(this, "Обычный режим включён: отладка остановлена", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        }
+
+        dialog.setOnShowListener {
+            // «Сохранить»: валидируем поля, пишем конфигурацию и применяем её вживую.
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val enabled = dialogBinding.switchDebugEnabled.isChecked
+                val endpoint = dialogBinding.etDebugEndpoint.text?.toString().orEmpty()
+                val token = dialogBinding.etDebugToken.text?.toString().orEmpty()
+                dialogBinding.tilDebugEndpoint.error = null
+                dialogBinding.tilDebugToken.error = null
+
+                // Ошибку валидации показываем под соответствующим полем, диалог не закрываем.
+                val error = DebugConfig.validate(enabled, endpoint, token)
+                if (error != null) {
+                    when {
+                        error.contains("адрес", ignoreCase = true) ->
+                            dialogBinding.tilDebugEndpoint.error = error
+                        error.contains("токен", ignoreCase = true) ->
+                            dialogBinding.tilDebugToken.error = error
+                        else -> Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                    }
+                    return@setOnClickListener
+                }
+                // Если Keystore не смог зашифровать токен, не сохраняем полупустую конфигурацию.
+                if (!DebugConfig.save(applicationContext, enabled, endpoint, token)) {
+                    Toast.makeText(
+                        this,
+                        "Не удалось зашифровать токен в Android Keystore — настройки не сохранены",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@setOnClickListener
+                }
+                applyDebugConfigChange(enabled)
+                Toast.makeText(
+                    this,
+                    if (enabled) "Отладочный режим включён" else "Отладочный режим выключен",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                dialog.dismiss()
+            }
+
+            // «Стереть»: полностью удаляем адрес/токен и выключаем режим.
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                DebugConfig.clear(applicationContext)
+                applyDebugConfigChange(enabled = false)
+                Toast.makeText(this, "Настройки отладки стёрты", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    /** Применяет изменение отладочного режима к текущему процессу без перезапуска. */
+    private fun applyDebugConfigChange(enabled: Boolean) {
+        val app = applicationContext
+        if (enabled) {
+            // Ставим обработчик падений (если ещё не стоял), шлём стартовые метки и поднимаем мост.
+            CrashReporter.install(app)
+            ProbeLogger.reconfigure(app)
+            DebugBridge.start(app)
+        } else {
+            // Возврат в обычный режим: немедленно останавливаем мост, чистим зонды и снимаем
+            // перехват падений, чтобы приложение вело себя как обычная сборка без отладки.
+            DebugBridge.stop()
+            ProbeLogger.reconfigure(app)
+            CrashReporter.uninstall()
+        }
     }
 
     // ------------------------------------------------------------ Wi-Fi scan
@@ -626,5 +765,11 @@ class SettingsActivity : AppCompatActivity() {
 
         /** Как часто опрашиваем `scanResults`, пока идёт ожидание. */
         const val SCAN_POLL_MS = 1_000L
+
+        /** Сколько быстрых нажатий по заголовку открывают скрытый отладочный режим владельца. */
+        const val SECRET_TAPS_REQUIRED = 7
+
+        /** Окно, в которое должны уложиться нажатия секретного жеста. */
+        const val SECRET_TAP_WINDOW_MS = 5_000L
     }
 }

@@ -21,8 +21,8 @@ import ru.pront.routercontrol.schedule.ScheduleTime
  * Что и куда переносится:
  * - `router_settings` → карточка `RouterProfile` в Room (адрес, SSID, интервалы; старый таймаут
  *   перезагрузки намеренно отбрасывается — в новой версии его нет);
- * - `router_secrets` → `KeystoreSecretStore` (шифруется, plaintext-файл остаётся нетронутым
- *   как страховка, но приложение его больше не читает);
+ * - `router_secrets` → `KeystoreSecretStore` (шифруется; после проверки, что зашифрованные
+ *   значения читаются обратно, старый plaintext-файл удаляется с устройства);
  * - `router_schedule` → таблица `schedule_actions` с привязкой к первому профилю;
  * - `operation_log` → таблица `operation_logs` с привязкой к первому профилю.
  *
@@ -42,11 +42,27 @@ class LegacyMigration(
     /** Выполняет миграцию, если она ещё не выполнялась, и гарантирует наличие профиля. */
     suspend fun run() {
         // Флаг в SharedPreferences гарантирует однократность: повторный запуск не дублирует данные.
-        if (!migrationPrefs.getBoolean(KEY_DONE, false)) {
+        val alreadyMigrated = migrationPrefs.getBoolean(KEY_DONE, false)
+        if (!alreadyMigrated) {
             migrateIfNeeded()
-            migrationPrefs.edit().putBoolean(KEY_DONE, true).apply()
+            migrationPrefs.edit().putBoolean(KEY_DONE, true).commit()
+        } else {
+            // Для установок, мигрированных прежней версией: убираем оставшийся plaintext-секрет.
+            cleanupLegacySecretsIfSafe()
         }
         ensureDefaultProfile()
+    }
+
+    /**
+     * Удаляет старый plaintext-файл `router_secrets`, если миграция уже завершена и в базе
+     * есть карточка: приложение давно использует только зашифрованное хранилище Keystore.
+     */
+    private suspend fun cleanupLegacySecretsIfSafe() {
+        if (db.profileDao().count() == 0) return
+        val legacy = app.getSharedPreferences(OLD_SECRETS, Context.MODE_PRIVATE)
+        if (legacy.all.isNotEmpty()) {
+            app.deleteSharedPreferences(OLD_SECRETS)
+        }
     }
 
     /** Переносит старые настройки, если в базе ещё нет ни одной карточки. */
@@ -86,16 +102,17 @@ class LegacyMigration(
         )
         appPrefs.setActiveProfileId(profileId)
 
-        // Секреты переносим в Keystore; старые plaintext-значения остаются как страховка,
-        // но приложение их больше не читает.
-        secrets.save(
-            profileId,
-            RouterCredentials(
-                username = oldSecrets.getString("username", "").orEmpty(),
-                password = oldSecrets.getString("password", "").orEmpty(),
-                wifiPassword = oldSecrets.getString("wifi_password", "").orEmpty(),
-            )
+        // Секреты переносим в Keystore и сразу проверяем обратное чтение: только если
+        // зашифрованная копия совпадает с исходной, удаляем plaintext-файл с устройства.
+        val oldCredentials = RouterCredentials(
+            username = oldSecrets.getString("username", "").orEmpty(),
+            password = oldSecrets.getString("password", "").orEmpty(),
+            wifiPassword = oldSecrets.getString("wifi_password", "").orEmpty(),
         )
+        secrets.save(profileId, oldCredentials)
+        if (secrets.load(profileId) == oldCredentials) {
+            app.deleteSharedPreferences(OLD_SECRETS)
+        }
 
         // Переносим расписание и журнал, привязывая их к созданной карточке.
         migrateSchedule(schedule, profileId)

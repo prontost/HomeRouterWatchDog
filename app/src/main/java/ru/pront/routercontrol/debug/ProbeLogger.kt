@@ -8,18 +8,23 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import ru.pront.routercontrol.BuildConfig
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Отладочные зонды (только debug-сборка). Локальных файлов на телефоне не создают:
- * события уходят в реальном времени на отладочный бэкенд (VPS, Tailscale), где хранятся
- * с ротацией не более 1000 записей. Последние события также держатся в памяти процесса
- * для команды `probe` debug-моста.
+ * Отладочные зонды (только при включённом секретном отладочном режиме владельца).
+ * Локальных файлов на телефоне не создают: события уходят в реальном времени на
+ * настроенный в приложении бэкенд (VPS, Tailscale), где хранятся с ротацией не более
+ * 1000 записей. Последние события также держатся в памяти процесса для команды `probe`
+ * debug-моста.
  *
- * В release-сборке все методы — no-op: секреты и диагностика не утекают в продакшен.
+ * Адрес и токен берутся из [DebugConfig]: по умолчанию это зашитые в сборку
+ * `BuildConfig.DEFAULT_PROBE_*`, а владелец может переопределить их в скрытом диалоге
+ * (runtime, токен дополнительно шифруется Keystore) при переносе бэкенда на другой VPS.
+ * При выключенном режиме все методы — no-op: секреты и диагностика не утекают.
  * В зонды никогда не попадают логины, пароли, cookie и тела запросов.
  */
 object ProbeLogger {
@@ -27,8 +32,13 @@ object ProbeLogger {
     private const val MAX_LINES_IN_MEMORY = 1_000
     private val JSON_MEDIA = "application/x-ndjson".toMediaType()
     private val TEXT_MEDIA = "text/plain".toMediaType()
-    /** Формат человекочитаемого времени в каждой строке зонда. */
-    private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
+
+    /**
+     * Формат человекочитаемого времени в каждой строке зонда.
+     * DateTimeFormatter неизменяемый и потокобезопасный (в отличие от SimpleDateFormat).
+     */
+    private val timeFormat: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
 
     /** Защищает буфер в памяти от одновременной записи из разных потоков. */
     private val lock = Any()
@@ -58,16 +68,17 @@ object ProbeLogger {
     /** Последние строки в памяти (для удалённого просмотра/отладки). */
     private val recent = ArrayDeque<String>()
 
-    /** Корень URL бэкенда: PROBE_ENDPOINT без суффикса `/probe`. */
+    /** Корень URL бэкенда из runtime-настроек; пусто, если режим выключен или адрес не задан. */
     fun backendRoot(): String {
-        val endpoint = BuildConfig.PROBE_ENDPOINT.trim()
-        if (endpoint.isEmpty()) return ""
-        return endpoint.removeSuffix("/").removeSuffix("/probe")
+        val snapshot = DebugConfig.snapshot()
+        return if (snapshot.enabled) snapshot.backendRoot else ""
     }
 
     /** Включает зонды; вызывается максимально рано (DiagInitProvider и App). */
     fun attach(context: Context) {
-        if (!BuildConfig.DEBUG) return
+        DebugConfig.ensureInit(context)
+        // Без включённого владельцем режима даже стартовые события не отправляем.
+        if (!DebugConfig.isEnabled) return
         synchronized(lock) {
             if (attached) return
             attached = true
@@ -76,12 +87,28 @@ object ProbeLogger {
         event("probe_attached", mapOf("backend" to backendRoot().isNotEmpty()))
     }
 
-    /** Собирает JSON-строку события. */
+    /**
+     * Перечитывает настройки после изменения секретного переключателя/адреса/токена:
+     * сбрасывает флаг attach, чтобы при включении сразу отправить стартовые метки.
+     */
+    fun reconfigure(context: Context) {
+        DebugConfig.ensureInit(context)
+        val enabled = DebugConfig.isEnabled
+        synchronized(lock) {
+            attached = false
+            // При возврате в обычный режим не держим в памяти и последние отладочные строки.
+            if (!enabled) recent.clear()
+        }
+        if (enabled) attach(context)
+    }
+
+    /** Собирает JSON-строку события; время форматируется потокобезопасным DateTimeFormatter. */
     private fun makeJson(name: String, fields: Map<String, Any?>): String {
         val now = System.currentTimeMillis()
+        val text = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).format(timeFormat)
         return JSONObject().apply {
             put("ts", now)
-            put("time", timeFormat.format(Date(now)))
+            put("time", text)
             put("event", name)
             for ((key, value) in fields) put(key, value ?: JSONObject.NULL)
         }.toString()
@@ -89,14 +116,15 @@ object ProbeLogger {
 
     /** Записывает событие в память и отправляет на бэкенд (асинхронно, без файлов на телефоне). */
     fun event(name: String, fields: Map<String, Any?> = emptyMap()): String? {
-        if (!BuildConfig.DEBUG) return null
+        val snapshot = DebugConfig.snapshot()
+        if (!snapshot.enabled) return null
         val json = makeJson(name, fields)
         synchronized(lock) {
             recent.addLast(json)
             while (recent.size > MAX_LINES_IN_MEMORY) recent.removeFirst()
         }
         Log.d(TAG, json)
-        sendToVps(json)
+        sendToVps(snapshot, json)
         return json
     }
 
@@ -105,39 +133,46 @@ object ProbeLogger {
      * старт провайдера, падение). Таймаут короткий, чтобы не задерживать запуск.
      */
     fun eventSync(name: String, fields: Map<String, Any?> = emptyMap()): Boolean {
-        if (!BuildConfig.DEBUG) return false
+        val snapshot = DebugConfig.snapshot()
+        if (!snapshot.enabled) return false
         val json = makeJson(name, fields)
         synchronized(lock) {
             recent.addLast(json)
             while (recent.size > MAX_LINES_IN_MEMORY) recent.removeFirst()
         }
         Log.d(TAG, json)
-        return postSync("/probe", json, JSON_MEDIA)
+        return postSync(snapshot, "/probe", json, JSON_MEDIA)
     }
 
     /** Синхронно отправляет отчёт о падении на `/crash`. */
     fun sendCrashSync(report: String): Boolean {
-        if (!BuildConfig.DEBUG) return false
-        return postSync("/crash", report, TEXT_MEDIA)
+        val snapshot = DebugConfig.snapshot()
+        if (!snapshot.enabled) return false
+        return postSync(snapshot, "/crash", report, TEXT_MEDIA)
     }
 
     /** Последние строки зондов из памяти (для удалённого dump через мост). */
     fun dumpRecent(limit: Int = 200): List<String> =
         synchronized(lock) { recent.toList().takeLast(limit) }
 
-    /** Адрес бэкенда по пути или пусто. */
-    private fun urlFor(path: String): String {
-        val root = backendRoot()
-        return if (root.isEmpty()) "" else root + path
+    /** Адрес бэкенда по пути или пусто, если режим выключен либо адрес/токен не заданы. */
+    private fun urlFor(snapshot: DebugConfig.Snapshot, path: String): String {
+        if (!snapshot.active) return ""
+        return snapshot.backendRoot + path
     }
 
-    private fun postSync(path: String, body: String, media: okhttp3.MediaType): Boolean {
-        val url = urlFor(path)
+    private fun postSync(
+        snapshot: DebugConfig.Snapshot,
+        path: String,
+        body: String,
+        media: okhttp3.MediaType,
+    ): Boolean {
+        val url = urlFor(snapshot, path)
         if (url.isEmpty()) return false
         return runCatching {
             val request = Request.Builder()
                 .url(url)
-                .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
+                .header("X-Hrwd-Token", snapshot.token)
                 .post(body.toRequestBody(media))
                 .build()
             // Сетевой вызов нельзя делать в главном потоке (NetworkOnMainThreadException),
@@ -159,14 +194,14 @@ object ProbeLogger {
         synchronized(lock) { recent.clear() }
     }
 
-    /** Асинхронно отправляет строку на бэкенд, если адрес задан при сборке. */
-    private fun sendToVps(line: String) {
-        val url = urlFor("/probe")
+    /** Асинхронно отправляет строку на бэкенд, если режим активен и адрес/токен заданы. */
+    private fun sendToVps(snapshot: DebugConfig.Snapshot, line: String) {
+        val url = urlFor(snapshot, "/probe")
         if (url.isEmpty()) return
         runCatching {
             val request = Request.Builder()
                 .url(url)
-                .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
+                .header("X-Hrwd-Token", snapshot.token)
                 .post(line.toRequestBody(JSON_MEDIA))
                 .build()
             httpClient.newCall(request).enqueue(object : okhttp3.Callback {

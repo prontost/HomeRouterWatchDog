@@ -9,12 +9,15 @@ import ru.pront.routercontrol.BuildConfig
 
 /**
  * Debug-провайдер ранней инициализации: создаётся системой до `App.onCreate`,
- * поэтому обработчик падений, зонды и debug-мост успевают включиться до основного кода.
+ * поэтому настройки отладки, обработчик падений, зонды и debug-мост успевают
+ * включиться до основного кода, если владелец включил отладочный режим.
  * Синхронно отправляет метку `provider_init` на бэкенд; локальные файлы не создаются.
  */
 class DiagInitProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         val ctx = context ?: return true
+        // Сначала читаем runtime-настройки отладки (флаг/адрес/токен из SharedPreferences+Keystore).
+        runCatching { DebugConfig.ensureInit(ctx) }
         EarlyDiag.append(ctx, "provider_onCreate")
         runCatching { CrashReporter.install(ctx) }
         runCatching { ProbeLogger.attach(ctx) }

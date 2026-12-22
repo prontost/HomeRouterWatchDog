@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,71 +31,134 @@ import java.util.concurrent.TimeUnit
  * `crash_test`. Результат отправляется на `/result`. Если приложение падает до старта
  * моста, отчёт уходит через [CrashReporter] синхронно на `/crash`.
  *
- * Только debug-сборка и только при заданном PROBE_ENDPOINT; в release не компилируется в логику.
+ * Работает только при включённом секретном отладочном режиме владельца и заданных
+ * runtime-адресе/токене ([DebugConfig]); при выключенном режиме не делает сетевых запросов.
  */
 object DebugBridge {
     private const val TAG = "hrwd-debug-bridge"
     private val JSON_MEDIA = "application/json".toMediaType()
 
+    /** Защищает запуск/остановку фонового потока моста. */
+    private val lock = Any()
+
+    /** Активный поток опроса команд; null — мост остановлен или ещё не запускался. */
+    private var worker: Thread? = null
+
+    /** Текущий long-poll запрос, чтобы остановить мост сразу при выходе в обычный режим. */
     @Volatile
-    private var started = false
+    private var currentCall: Call? = null
+
+    /** Признак явной остановки: запрещает потоку автоматически перезапускаться в finally. */
+    @Volatile
+    private var stopRequested = false
+
+    /** Application-контекст для выполнения команд (открыть Activity, собрать состояние). */
+    @Volatile
     private var appContext: Context? = null
 
-    /** Запускает фоновый поток моста (однократно на процесс). */
+    /**
+     * Запускает фоновый поток моста, если отладочный режим включён и заданы адрес с токеном.
+     * Вызывается из ранней инициализации, App и после сохранения настроек в скрытом меню.
+     */
     fun start(context: Context) {
-        if (!BuildConfig.DEBUG) return
-        if (ProbeLogger.backendRoot().isEmpty()) return
-        synchronized(this) {
-            if (started) return
-            started = true
-            appContext = context.applicationContext
-        }
-        Thread({ loop() }, TAG).apply {
-            isDaemon = true
-            start()
+        DebugConfig.ensureInit(context)
+        if (!DebugConfig.snapshot().active) return
+        val app = runCatching { context.applicationContext }.getOrNull() ?: context
+        synchronized(lock) {
+            stopRequested = false
+            if (worker?.isAlive == true) return
+            appContext = app
+            worker = Thread({ loop(app) }, TAG).apply {
+                isDaemon = true
+                start()
+            }
         }
         ProbeLogger.event("bridge_started", mapOf("client" to "android"))
     }
 
-    private fun loop() {
-        val root = ProbeLogger.backendRoot()
-        if (root.isEmpty()) return
+    /**
+     * Немедленно останавливает мост: отменяет текущий long-poll и будит поток.
+     * Используется при выключении отладочного режима (возврат в обычный режим).
+     */
+    fun stop() {
+        val thread: Thread?
+        val call: Call?
+        synchronized(lock) {
+            stopRequested = true
+            thread = worker
+            call = currentCall
+        }
+        runCatching { call?.cancel() }
+        thread?.interrupt()
+    }
+
+    /**
+     * Цикл long-poll `/commands`. На каждой итерации перечитывает [DebugConfig], поэтому
+     * смена адреса/токена в скрытом меню применяется без перезапуска процесса и пересборки.
+     * Когда режим выключают или адрес очищают, поток завершается.
+     */
+    private fun loop(context: Context) {
         val client = OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .build()
-        while (true) {
-            try {
-                val request = Request.Builder()
-                    .url("$root/commands?client=android&wait=8")
-                    .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
-                    .get()
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val body = response.body?.string().orEmpty()
-                        val commands = JSONObject(body).optJSONArray("commands")
-                        if (commands != null) {
-                            for (i in 0 until commands.length()) {
-                                val cmd = commands.optJSONObject(i) ?: continue
-                                handleCommand(client, root, cmd)
+        try {
+            while (true) {
+                val snapshot = DebugConfig.snapshot()
+                if (!snapshot.active || stopRequested) break
+                try {
+                    val request = Request.Builder()
+                        .url("${snapshot.backendRoot}/commands?client=android&wait=6")
+                        .header("X-Hrwd-Token", snapshot.token)
+                        .get()
+                        .build()
+                    val call = client.newCall(request)
+                    currentCall = call
+                    try {
+                        call.execute().use { response ->
+                            if (response.isSuccessful) {
+                                val body = response.body?.string().orEmpty()
+                                // Пока шёл long-poll, владелец мог выключить режим или сменить бэкенд:
+                                // команду выполняем и результат отправляем только по актуальным настройкам.
+                                val latest = DebugConfig.snapshot()
+                                if (latest.active && !stopRequested) {
+                                    val commands = JSONObject(body).optJSONArray("commands")
+                                    if (commands != null) {
+                                        for (i in 0 until commands.length()) {
+                                            val cmd = commands.optJSONObject(i) ?: continue
+                                            handleCommand(client, latest, cmd)
+                                        }
+                                    }
+                                }
                             }
                         }
+                    } finally {
+                        if (currentCall === call) currentCall = null
                     }
+                } catch (_: Throwable) {
+                    // Бэкенд недоступен или запрос отменён при выходе из отладки — проверим флаг ниже.
                 }
-            } catch (_: Throwable) {
-                // Бэкенд недоступен — повторим чуть позже.
+                if (stopRequested) break
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
-            try {
-                Thread.sleep(500)
-            } catch (_: InterruptedException) {
-                return
+        } finally {
+            val self = Thread.currentThread()
+            val restart = synchronized(lock) {
+                if (worker === self) worker = null
+                // Если настройки поменяли в момент выхода (выключили и снова включили),
+                // перезапускаем поток только при явном разрешении и активной конфигурации.
+                !stopRequested && DebugConfig.snapshot().active
             }
+            if (restart) start(context)
         }
     }
 
-    private fun handleCommand(client: OkHttpClient, root: String, cmd: JSONObject) {
+    private fun handleCommand(client: OkHttpClient, snapshot: DebugConfig.Snapshot, cmd: JSONObject) {
         val id = cmd.optLong("id")
         val name = cmd.optString("cmd")
         val args = cmd.optJSONObject("args") ?: JSONObject()
@@ -141,8 +205,8 @@ object DebugBridge {
         }
         runCatching {
             val request = Request.Builder()
-                .url("$root/result")
-                .header("X-Hrwd-Token", BuildConfig.PROBE_TOKEN)
+                .url("${snapshot.backendRoot}/result")
+                .header("X-Hrwd-Token", snapshot.token)
                 .post(result.toString().toRequestBody(JSON_MEDIA))
                 .build()
             client.newCall(request).execute().use { it.close() }

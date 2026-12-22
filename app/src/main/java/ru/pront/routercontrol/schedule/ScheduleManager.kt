@@ -98,6 +98,20 @@ class ScheduleManager(
         if (next != null) scheduleAt(action.id, next) else cancel(action.id)
     }
 
+    /**
+     * Сразу перепланирует повторяющееся действие после срабатывания будильника.
+     *
+     * Зачем до запуска службы: если процесс умрёт/будет убит во время долгой операции,
+     * следующий будильник уже стоит в AlarmManager и цепочка расписания не оборвётся.
+     * Точка отсчёта — максимум из фактического срабатывания и текущего времени: будильник,
+     * пришедший чуть раньше или с опозданием, не должен дать повторный запуск на то же время.
+     */
+    fun scheduleAfterFire(action: ScheduleAction, firedAtMillis: Long) {
+        val effectiveNow = maxOf(System.currentTimeMillis(), firedAtMillis)
+        val next = ScheduleTime.nextTrigger(effectiveNow, action, ZoneId.systemDefault())
+        if (next != null) scheduleAt(action.id, next) else cancel(action.id)
+    }
+
     /** Отменяет будильник действия. */
     fun cancel(id: Long) {
         val am = app.getSystemService(AlarmManager::class.java) ?: return
@@ -117,7 +131,7 @@ class ScheduleManager(
         val pi = PendingIntent.getBroadcast(
             app,
             requestCode(id),
-            alarmIntent(id),
+            alarmIntent(id, triggerAtMillis),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         try {
@@ -132,12 +146,17 @@ class ScheduleManager(
         }
     }
 
-    /** Intent, который получит `ScheduleAlarmReceiver` при срабатывании. */
-    private fun alarmIntent(id: Long): Intent =
+    /**
+     * Intent, который получит `ScheduleAlarmReceiver` при срабатывании.
+     * Время срабатывания кладём в extra, чтобы receiver корректно посчитал следующий запуск
+     * (даже если будильник пришёл раньше или позже запланированного момента).
+     */
+    private fun alarmIntent(id: Long, triggerAtMillis: Long = 0L): Intent =
         Intent(app, ScheduleAlarmReceiver::class.java).apply {
             action = ACTION_ALARM
             data = Uri.parse("routercontrol://schedule/action/$id")
             putExtra(EXTRA_ACTION_ID, id)
+            putExtra(EXTRA_TRIGGER_AT, triggerAtMillis)
         }
 
     /** Уникальный requestCode для PendingIntent: старшие и младшие 32 бита id. */
@@ -149,6 +168,9 @@ class ScheduleManager(
 
         /** Ключ id действия расписания в Intent будильника. */
         const val EXTRA_ACTION_ID = "action_id"
+
+        /** Момент, на который был поставлен сработавший будильник (epoch millis). */
+        const val EXTRA_TRIGGER_AT = "trigger_at"
 
         /** Разрешены ли точные будильники (Android 12+ требует отдельного разрешения). */
         fun canScheduleExactAlarms(context: Context): Boolean {
