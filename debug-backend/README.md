@@ -1,9 +1,13 @@
 # Отладочный бэкенд HomeRouterWatchDog
 
 Отладочный бэкенд реального времени для приложения. Он **не является постоянной
-инфраструктурой**: сервер можно развернуть заново на любом VPS (или удалить). Текущие
-адрес и токен по умолчанию зашиваются в сборку APK автоматически из `/root/hrwd/runtime.env`
-и `/root/hrwd/token` на VPS, а в приложении их можно переопределить без пересборки.
+инфраструктурой**: по требованию владельца после завершения разработки сервис
+`hrwd-probe.service` и `/root/hrwd` удалены с VPS, а в репозитории оставлены исходники и
+эта инструкция для повторного развёртывания. Текущие адрес и токен по умолчанию
+зашиваются в **debug**-сборку APK автоматически из
+`/root/.secrets/HomeRouterWatchDog/backend.env` (рабочая копия секретов с Google Диска);
+в приложении их можно переопределить без пересборки. Release-сборка отладки и бэкенда
+не содержит.
 Приложение не пишет отладочных файлов на телефоне: зонды, ранние метки старта, краш-отчёты
 и результаты команд уходят HTTP-запросами на бэкенд по Tailscale. На VPS события
 сохраняются в JSONL-файлы с ротацией — не более **1000 последних записей** на файл.
@@ -17,10 +21,10 @@
   `HRWD_SSH_KEY`, `HRWD_PKG`.
 - `hrwd-probe.service` — systemd-юнит с `EnvironmentFile=-/root/hrwd/runtime.env`.
 - `token`, `runtime.env` и `data/` — runtime-секрет, локальная привязка и данные; в Git
-  **не коммитятся**. Токен также продублирован в
-  `gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`.
+  **не коммитятся**. Токен и значения по умолчанию хранятся централизованно в
+  `gdrive:!projects/Github/HomeRouterWatchDog/secrets/` (`probe-token.txt`, `backend.env`).
 - `/root/hrwd/hrwd defaults` — печатает текущие `HRWD_DEFAULT_ENDPOINT` и
-  `HRWD_DEFAULT_TOKEN` (их сборка APK зашивает по умолчанию).
+  `HRWD_DEFAULT_TOKEN` (их debug-сборка APK зашивает по умолчанию).
 
 ## Развёртывание на новом VPS (адрес не вшит в репозиторий/APK)
 
@@ -35,8 +39,9 @@ sudo cp debug-backend/server.py /root/hrwd/server.py
 sudo cp debug-backend/hrwd /root/hrwd/hrwd
 sudo chmod +x /root/hrwd/server.py /root/hrwd/hrwd
 
-# 2. Новый случайный токен (для нового VPS можно сгенерировать новый; обновите и в
-#    gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt, в Git не коммитить).
+# 2. Новый случайный токен (для нового VPS можно сгенерировать новый; обновите в
+#    gdrive:!projects/Github/HomeRouterWatchDog/secrets/probe-token.txt и backend.env,
+#    в Git не коммитить).
 python3 -c 'import secrets; print(secrets.token_urlsafe(24))' | sudo tee /root/hrwd/token >/dev/null
 sudo chmod 600 /root/hrwd/token
 
@@ -61,30 +66,31 @@ curl -s http://$(tailscale ip -4 | head -n1):8787/status
 /root/hrwd/hrwd events 50
 ```
 
-## Значения по умолчанию в APK
+## Значения по умолчанию в debug-APK
 
-При сборке `assembleDebug`/`assembleRelease` Gradle автоматически читает:
+При сборке `assembleDebug` Gradle автоматически читает (по убыванию приоритета):
 
-- адрес — из `/root/hrwd/runtime.env` (`HRWD_BIND` + `HRWD_PORT`, получается
-  `http://<ip>:<port>`);
-- токен — из `/root/hrwd/token` (без пробелов/переводов строк).
+1. Gradle-свойства `-PhrwdDefaultEndpoint=... -PhrwdDefaultToken=...`;
+2. переменные окружения `HRWD_DEFAULT_ENDPOINT` / `HRWD_DEFAULT_TOKEN`;
+3. `/root/.secrets/HomeRouterWatchDog/backend.env` (`HRWD_DEFAULT_ENDPOINT` /
+   `HRWD_DEFAULT_TOKEN`) — рабочая копия
+   `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`;
+4. как fallback, если бэкенд развёрнут заново: `/root/hrwd/runtime.env`
+   (`HRWD_BIND` + `HRWD_PORT` → `http://<ip>:<port>`) и `/root/hrwd/token`, либо
+   `/root/.secrets/HomeRouterWatchDog/probe-token.txt`.
 
-Значения попадают в `BuildConfig.DEFAULT_PROBE_ENDPOINT` и
-`BuildConfig.DEFAULT_PROBE_TOKEN`. Переопределить источник при сборке можно
-Gradle-свойствами `-PhrwdDefaultEndpoint=... -PhrwdDefaultToken=...` или переменными
-окружения `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN` (приоритет выше файлов VPS).
-В Git токен не записывается. Дубликат токена:
-`gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`.
+Значения попадают только в debug-сборку (`BuildConfig.DEFAULT_PROBE_ENDPOINT` и
+`BuildConfig.DEFAULT_PROBE_TOKEN`); release их не содержит. В Git токен не записывается.
 
-**Новому агенту / при переносе бэкенда:** узнать текущие значения можно командами
-`/root/hrwd/hrwd defaults`, `cat /root/hrwd/runtime.env`, `cat /root/hrwd/token`; после
-развёртывания нового VPS обновите `runtime.env`/`token` там, пересоберите APK — новые
-значения зашьются по умолчанию. Либо сообщите владельцу новые адрес и токен, либо
-пропишите их в скрытом диалоге приложения.
+**Новому агенту / при переносе бэкенда:** значения по умолчанию смотрите в
+`gdrive:!projects/Github/HomeRouterWatchDog/secrets/` (`backend.env`, `probe-token.txt`);
+после развёртывания нового VPS обновите их там (и в `/root/.secrets/HomeRouterWatchDog/`),
+пересоберите debug-APK — новые значения зашьются по умолчанию. Либо сообщите владельцу
+новые адрес и токен, либо пропишите их в скрытом диалоге приложения.
 
 ## Настройка приложения (обычно ничего вводить не нужно)
 
-В сборке уже есть адрес и токен по умолчанию, поэтому владельцу не нужно их вводить:
+В **debug**-сборке уже есть адрес и токен по умолчанию, поэтому владельцу не нужно их вводить:
 
 1. В приложении: **Настройки** → **7 быстрых нажатий по заголовку «Настройки»** (в течение
    5 секунд) — откроется служебный диалог «Отладочный режим».
@@ -108,9 +114,10 @@ Keystore, адрес хранится в SharedPreferences). Значения, �
 не опрашивает сервер; локальных отладочных файлов на телефоне нет.
 
 При переносе бэкенда на другой VPS достаточно развернуть его там по шагам выше, обновить
-`/root/hrwd/runtime.env` и `/root/hrwd/token` на этом VPS и пересобрать APK (значения
-зашьются по умолчанию). Можно также переопределить адрес и токен в скрытом диалоге без
-пересборки. Старый сервер после этого можно выключить.
+`backend.env`/`probe-token.txt` в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`
+(и в `/root/.secrets/HomeRouterWatchDog/`) и пересобрать debug-APK (значения зашьются по
+умолчанию). Можно также переопределить адрес и токен в скрытом диалоге без пересборки.
+Старый сервер после этого можно выключить.
 
 ## API
 

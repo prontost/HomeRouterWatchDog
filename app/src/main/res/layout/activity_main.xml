@@ -7,6 +7,7 @@
     android:fillViewport="true">
 
     <LinearLayout
+        android:id="@+id/mainContent"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
@@ -365,33 +366,6 @@
                 </ScrollView>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
-
-        <!-- Отладочные инструменты: видны только при включённом секретном отладочном режиме владельца. -->
-        <LinearLayout
-            android:id="@+id/debugPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSimulate"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Симуляция"
-                android:textSize="12sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnExitDebugMode"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Выйти в обычный режим"
-                android:textSize="12sp" />
-        </LinearLayout>
 
         <TextView
             android:id="@+id/tvRouterInfo"

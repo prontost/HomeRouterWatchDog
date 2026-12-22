@@ -28,5 +28,6 @@ $initText = "allprojects {`n    buildDir = new File('" + ($outRoot -replace '\\'
 
 $gradle = Join-Path $base 'gradle-8.7\bin\gradle.bat'
 $tasks = @(':app:assembleDebug')
+if ($env:HRWD_KEYSTORE_FILE) { $tasks = @(':app:assembleRelease') + $tasks }
 if ($IncludeTests) { $tasks = @(':app:testDebugUnitTest') + $tasks }
 & $gradle -p $buildProj -I $initScript @tasks --console=plain

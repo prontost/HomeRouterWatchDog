@@ -14,77 +14,75 @@
 - **Журнал:** конкретные строки о Wi-Fi, HTTP-методе/коде/времени ответа, состоянии роутера, причине невыполнения и замене действия; хранится в Room, без паролей и токенов.
 - **Профили роутеров:** карточка роутера (`RouterProfile`) в Room + выпадающий список выбора в настройках; общеприложенческий только активный профиль (DataStore). Драйверы моделей подключаются через `RouterDriver` (сейчас `H734GpDriver`), капча и её шаблоны принадлежат драйверу H734GP.
 - **Секреты:** логин/пароль роутера и пароль Wi-Fi шифруются Android Keystore (AES-256/GCM); старые данные переносятся миграцией.
-- **Секретный отладочный режим владельца:** по умолчанию выключен. Открывается только скрытым жестом — **7 быстрых нажатий по заголовку «Настройки»** (в течение 5 секунд). Адрес и токен отладочного HTTP-бэкенда **зашиты в сборку по умолчанию** (`BuildConfig.DEFAULT_PROBE_ENDPOINT`/`DEFAULT_PROBE_TOKEN`, читаются при сборке из `/root/hrwd/runtime.env` и `/root/hrwd/token` на VPS) и уже подставлены в служебный диалог — вводить их вручную не нужно, достаточно включить переключатель и сохранить. При переносе бэкенда значения можно переопределить прямо в диалоге без пересборки APK; пользовательский токен шифруется Android Keystore. При включённом режиме события, ранние метки, краш-отчёты и ответы на команды моста уходят на бэкенд в реальном времени; локальных отладочных файлов на телефоне нет, на VPS JSONL ротируется до 1000 записей. При выключенном режиме приложение не отправляет диагностику и не перехватывает падения. Кнопка «Выйти в обычный режим» возвращает обычный режим. В режиме также доступна кнопка «Симуляция» (фейковые Wi-Fi/драйвер, сценарии normal/slow_router/wifi_missing/other_network/replaced).
 
-## Устройство и требования
+## Варианты сборки
 
-- Отображаемое имя приложения: **«Управление интернетом»** (без префикса Debug).
-- Целевое устройство: **Samsung Galaxy A30 (SM-A305N)**, Android 11 (API 30), без SIM, постоянно на зарядке.
-- Поддерживается Android 8.0+ (minSdk 26), targetSdk/compileSdk 34.
-- Роутер: **SK Broadband H734GP**, прошивка 1.10.01.
+| Вариант | Package (applicationId) | Версия | Назначение |
+|---|---|---|---|
+| **release** | `ru.pront.routercontrol` | `2.2.0` (`versionCode 13`) | Production: только обычный функционал, без отладочного кода, бэкенда, токенов, скрытого диалога и симуляции |
+| **debug** | `ru.pront.routercontrol.debug` | `2.2.0-debug` (`versionCode 13`) | Для разработки: ставится рядом с release; содержит отладочный пакет, скрытый жест/диалог, симуляцию и встроенные по умолчанию адрес/токен бэкенда |
+
+Отображаемое имя приложения в обоих вариантах — **«Управление интернетом»**. `minSdk 26` (Android 8.0+), `targetSdk/compileSdk 34`; проверено на Samsung Galaxy A30 (Android 11) и S23+ (Android 16).
+
+### Секретный отладочный режим (только debug)
+
+По умолчанию выключен. Открывается скрытым жестом — **7 быстрых нажатий по заголовку «Настройки»** (в пределах 5 секунд). Адрес и токен отладочного HTTP-бэкенда **зашиты в debug-сборку по умолчанию** и уже подставлены в диалог: адрес берётся из `/root/.secrets/HomeRouterWatchDog/backend.env`, токен — оттуда же или из `probe-token.txt` (рабочая копия секретов с Google Диска). При включённом режиме события, ранние метки, краш-отчёты и ответы на команды моста уходят на бэкенд; локальных отладочных файлов на телефоне нет, на VPS JSONL ротируется до 1000 записей на файл. Значения можно переопределить в диалоге без пересборки (пользовательский токен шифруется Android Keystore). Кнопка «Выйти в обычный режим» возвращает обычный режим; в режиме также доступна кнопка «Симуляция» (фейковые Wi-Fi/драйвер, сценарии normal/slow_router/wifi_missing/other_network/replaced).
+
+**Статус бэкенда:** по требованию владельца после завершения разработки сервис `hrwd-probe.service` остановлен и удалён с VPS, `/root/hrwd` удалён. Исходники, CLI и инструкция повторного развёртывания сохранены в [`debug-backend/`](debug-backend/README.md); секреты (`probe-token.txt`, `backend.env`, ключи подписи) — в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`.
 
 ## Сборка
 
-Linux/VPS (JDK 17, Android SDK):
+Linux/VPS (JDK 17, Android SDK; постоянные ключи и секреты синхронизируются с Google Диска в `/root/.secrets/HomeRouterWatchDog/`):
 
 ```bash
+set -a
+. /root/.secrets/HomeRouterWatchDog/release.env
+. /root/.secrets/HomeRouterWatchDog/debug.env
+set +a
+
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export ANDROID_HOME=/opt/android-sdk
-./gradlew testDebugUnitTest assembleDebug
+export ANDROID_SDK_ROOT=/opt/android-sdk
+
+cd /tmp/opencode/HomeRouterWatchDog
+./gradlew testDebugUnitTest assembleRelease assembleDebug --console=plain
 ```
 
-Windows (исторический скрипт):
+Результаты:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\build.ps1" -IncludeTests
-```
+- `app/build/outputs/apk/release/app-release.apk` — **release**, package `ru.pront.routercontrol`, версия `2.2.0`; подпись постоянным ключом `hrwd-release`.
+- `app/build/outputs/apk/debug/app-debug.apk` — **debug**, package `ru.pront.routercontrol.debug`, версия `2.2.0-debug`; подпись постоянным ключом `hrwd-debug`.
 
-APK: `app/build/outputs/apk/debug/app-debug.apk` (debug-сборка). При доставке на телефон файл кладётся в `~/storage/shared/Download/HomeRouterWatchDog/HomeRouterWatchDog-<version>.apk` — **без `-debug` в имени файла** (старые APK удаляются). Подробности об архитектуре, железе и правилах работы — в [`AGENTS.md`](AGENTS.md).
+`versionCode` и `versionName` задаются вручную в `app/build.gradle.kts`; автообновление и внутренний контроль версий не внедряются. При смене ключа/подписи разовая переустановка приложения допустима.
 
-### Release-подпись
+### Публикация APK (только Google Drive)
 
-Параметры берутся только из переменных окружения (в Git не попадают):
+Готовые APK публикуются централизованно в папку проекта на Google Диске:
 
-```bash
-export HRWD_KEYSTORE_FILE=/path/release.keystore
-export HRWD_KEYSTORE_PASSWORD=...
-export HRWD_KEY_ALIAS=...
-export HRWD_KEY_PASSWORD=...
-./gradlew assembleRelease
-```
+- `gdrive:!projects/Github/HomeRouterWatchDog/HomeRouterWatchDog-<version>.apk` — release;
+- `gdrive:!projects/Github/HomeRouterWatchDog/HomeRouterWatchDog-<version>-debug.apk` — debug.
 
-Ключ и пароли хранятся в `gdrive:!projects/notes/secrets/HomeRouterWatchDog/`; CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_KEYSTORE_BASE64`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`.
+Перед загрузкой новых файлов устаревшие `.apk` из этой папки удаляются. В `~/storage/shared/Download/HomeRouterWatchDog/` на телефоне APK больше не складывать.
 
-### Отладочный бэкенд (разворачивается по требованию)
+Секреты и пароли подписи (в Git не попадают):
 
-Код бэкенда, CLI оператора и systemd-юнит лежат в репозитории: [`debug-backend/`](debug-backend/README.md).
-Адрес и токен бэкенда по умолчанию зашиваются в APK при сборке: Gradle автоматически читает
-`/root/hrwd/runtime.env` (`HRWD_BIND`/`HRWD_PORT`) и `/root/hrwd/token` на VPS (либо
-`-PhrwdDefaultEndpoint`/`-PhrwdDefaultToken` или `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN`).
-Поэтому на телефоне не нужно вручную вводить адрес и токен: владелец открывает **Настройки
-→ 7 нажатий по заголовку «Настройки»**, включает переключатель и сохраняет уже
-подставленные значения. В Git токен не коммитится: на VPS он читается из `/root/hrwd/token`
-(дубликат — `gdrive:!projects/notes/secrets/HomeRouterWatchDog/probe-token.txt`). Текущие
-значения для нового агента: `/root/hrwd/hrwd defaults` (или файлы выше).
+- централизованная копия: `gdrive:!projects/Github/HomeRouterWatchDog/secrets/` (`release.keystore`, `release.env`, `release.keystore.base64`, `debug.keystore`, `debug.env`, `debug.keystore.base64`, `backend.env`, `probe-token.txt`, `README.txt`);
+- рабочая копия на VPS: `/root/.secrets/HomeRouterWatchDog/`.
 
-При переносе бэкенда на другой VPS разверните его по `debug-backend/README.md`, обновите
-`/root/hrwd/runtime.env` и `/root/hrwd/token` на VPS и пересоберите APK — новые значения
-зашьются по умолчанию. Либо переопределите адрес/токен в скрытом диалоге без пересборки.
-Кнопка **«Выйти в обычный режим»** (в диалоге и на главном экране при включённой отладке)
-выключает и стирает настройки, останавливает мост/зонды/перехват падений и возвращает
-приложение в обычный режим без переустановки. «Стереть» также удаляет адрес и токен и
-выключает режим.
+Переменные окружения подписи:
 
-Приложение не создаёт локальных отладочных файлов: при включённом режиме зонды и
-краш-отчёты идут на бэкенд, на VPS данные лежат в `/root/hrwd/data/` с ротацией до 1000
-записей на файл. В зонды не попадают логины, пароли и cookie.
+- release: `HRWD_KEYSTORE_FILE`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`;
+- debug: `HRWD_DEBUG_KEYSTORE_FILE`, `HRWD_DEBUG_KEYSTORE_PASSWORD`, `HRWD_DEBUG_KEY_ALIAS`, `HRWD_DEBUG_KEY_PASSWORD`.
+
+CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_KEYSTORE_BASE64`, `HRWD_KEYSTORE_PASSWORD`, `HRWD_KEY_ALIAS`, `HRWD_KEY_PASSWORD`; для debug-подписи в CI могут использоваться `HRWD_DEBUG_*`.
 
 ## Документация
 
-- [`AGENTS.md`](AGENTS.md) — актуальная аннотация v2, строгое правило комментариев, архитектура, железо и правила работы.
+- [`AGENTS.md`](AGENTS.md) — актуальная аннотация v2, строгое правило комментариев, архитектура, сборка и публикация.
 - [`docs/HANDOVER.md`](docs/HANDOVER.md) — полная сводка требований и диалога по рефакторингу v2.
+- [`debug-backend/README.md`](debug-backend/README.md) — отладочный бэкенд и его повторное развёртывание.
 - [`ProjectPromtsLegend.MD`](ProjectPromtsLegend.MD) — дословная история промптов автора (v1).
-- [`sessions/README.md`](sessions/README.md) — сохранённая сессия OpenCode в импортируемом формате (`opencode session import`).
+- [`sessions/README.md`](sessions/README.md) — сохранённая сессия OpenCode в импортируемом формате.
 
 ## Безопасность
 

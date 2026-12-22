@@ -20,7 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ru.pront.routercontrol.data.db.RouterProfile
 import ru.pront.routercontrol.data.repo.ProfileRepository
-import ru.pront.routercontrol.debug.ProbeLogger
+import ru.pront.routercontrol.DiagHooks
 import ru.pront.routercontrol.log.OperationLog
 import ru.pront.routercontrol.router.DriverContext
 import ru.pront.routercontrol.router.HttpTrace
@@ -113,7 +113,7 @@ class OperationCoordinator(
                 "Вступило в силу новое действие ${request.label}; предыдущее ${previous.request.label} прервано",
                 request.profileId,
             )
-            ProbeLogger.event(
+            DiagHooks.event(
                 "action_replaced",
                 mapOf(
                     "new" to request.label,
@@ -154,7 +154,7 @@ class OperationCoordinator(
                 val reason = current.replacedBy?.let { "прервано новым действием $it" } ?: "отменено"
                 val message = "Действие ${request.label} не совершено из-за: $reason"
                 OperationLog.add(message, request.profileId)
-                ProbeLogger.event(
+                DiagHooks.event(
                     "operation_cancelled",
                     mapOf("action" to request.label, "reason" to reason, "profileId" to request.profileId),
                 )
@@ -167,7 +167,7 @@ class OperationCoordinator(
                 val reason = error.toUserMessage()
                 val message = "Действие ${request.label} не совершено из-за: $reason"
                 OperationLog.add(message, request.profileId)
-                ProbeLogger.event(
+                DiagHooks.event(
                     "operation_failed",
                     mapOf(
                         "action" to request.label,
@@ -212,7 +212,7 @@ class OperationCoordinator(
             ?: throw RouterException("драйвер «${profile.driverId}» не найден")
 
         OperationLog.add("Действие ${request.label} начато (профиль «${profile.name}»)", profile.id)
-        ProbeLogger.event(
+        DiagHooks.event(
             "operation_start",
             mapOf(
                 "action" to request.action.name,
@@ -247,7 +247,7 @@ class OperationCoordinator(
         try {
             val before = connection.fetchStatus()
             OperationLog.add("Роутер на связи: ${before.concreteDescription()}", profile.id)
-            ProbeLogger.event(
+            DiagHooks.event(
                 "router_status",
                 mapOf(
                     "phase" to "before",
@@ -298,7 +298,7 @@ class OperationCoordinator(
             )
             val resultLine = request.action.resultLine(finalStatus)
             OperationLog.add(resultLine, profile.id)
-            ProbeLogger.event(
+            DiagHooks.event(
                 "operation_success",
                 mapOf(
                     "action" to request.label,
@@ -324,11 +324,11 @@ class OperationCoordinator(
         if (wifiPresence.currentWifiNetwork() != null) {
             val actual = wifiPresence.currentSsid()
             OperationLog.add("Wi-Fi: «${actual ?: ssidLabel}» появился", profile.id)
-            ProbeLogger.event("wifi_present", mapOf("ssid" to actual, "profileId" to profile.id))
+            DiagHooks.event("wifi_present", mapOf("ssid" to actual, "profileId" to profile.id))
             return
         }
         OperationLog.add("Wi-Fi: сети «$ssidLabel» нет, ждём появления", profile.id)
-        ProbeLogger.event("wifi_waiting", mapOf("ssid" to ssidLabel, "profileId" to profile.id))
+        DiagHooks.event("wifi_waiting", mapOf("ssid" to ssidLabel, "profileId" to profile.id))
         val startedAt = SystemClock.elapsedRealtime()
         var lastHeartbeatAt = startedAt
         while (true) {
@@ -337,12 +337,12 @@ class OperationCoordinator(
             if (appeared != null) {
                 val actual = wifiPresence.currentSsid()
                 OperationLog.add("Wi-Fi: «${actual ?: ssidLabel}» появился", profile.id)
-                ProbeLogger.event("wifi_appeared", mapOf("ssid" to actual, "profileId" to profile.id))
+                DiagHooks.event("wifi_appeared", mapOf("ssid" to actual, "profileId" to profile.id))
                 return
             }
             // Сеть так и не появилась за интервал ожидания — редкий пинок сканированию.
             wifiAutoConnect.nudgeReconnect()
-            ProbeLogger.event("wifi_nudge", mapOf("profileId" to profile.id))
+            DiagHooks.event("wifi_nudge", mapOf("profileId" to profile.id))
             // Heartbeat: пока Wi-Fi нет, раз в N минут подтверждаем, что ожидание живо.
             val now = SystemClock.elapsedRealtime()
             if (OperationRules.heartbeatDue(lastHeartbeatAt, now, profile.heartbeatMinutes)) {
@@ -355,7 +355,7 @@ class OperationCoordinator(
                     ),
                     profile.id,
                 )
-                ProbeLogger.event(
+                DiagHooks.event(
                     "heartbeat",
                     mapOf("elapsedMinutes" to elapsedMinutes, "phase" to "wifi", "profileId" to profile.id),
                 )
@@ -414,17 +414,17 @@ class OperationCoordinator(
             if (wifi == null) {
                 if (wifiPresent) {
                     OperationLog.add("Wi-Fi: «$ssidLabel» пропал — ждём восстановления", profile.id)
-                    ProbeLogger.event("wifi_lost", mapOf("ssid" to ssidLabel, "profileId" to profile.id))
+                    DiagHooks.event("wifi_lost", mapOf("ssid" to ssidLabel, "profileId" to profile.id))
                     wifiPresent = false
                 }
                 val appeared = wifiPresence.awaitWifi(profile.wifiNudgeIntervalSec * 1_000L)
                 if (appeared == null) {
                     wifiAutoConnect.nudgeReconnect()
-                    ProbeLogger.event("wifi_nudge", mapOf("profileId" to profile.id))
+                    DiagHooks.event("wifi_nudge", mapOf("profileId" to profile.id))
                 } else {
                     val actual = wifiPresence.currentSsid()
                     OperationLog.add("Wi-Fi: «${actual ?: ssidLabel}» появился", profile.id)
-                    ProbeLogger.event("wifi_appeared", mapOf("ssid" to actual, "profileId" to profile.id))
+                    DiagHooks.event("wifi_appeared", mapOf("ssid" to actual, "profileId" to profile.id))
                     wifiPresent = true
                 }
                 continue
@@ -440,7 +440,7 @@ class OperationCoordinator(
                 val status = connection.fetchStatus()
                 if (status != lastStatus) {
                     OperationLog.add("Роутер: ${status.concreteDescription()}", profile.id)
-                    ProbeLogger.event(
+                    DiagHooks.event(
                         "router_status",
                         mapOf(
                             "phase" to "wait",
@@ -464,7 +464,7 @@ class OperationCoordinator(
                 // Не спамим одинаковой ошибкой: пишем только при изменении текста.
                 if (lastFailure != e.message) {
                     OperationLog.add("Ожидание: ${e.message}", profile.id)
-                    ProbeLogger.event(
+                    DiagHooks.event(
                         "status_error",
                         mapOf("error" to e.message, "profileId" to profile.id),
                     )
@@ -481,7 +481,7 @@ class OperationCoordinator(
                     ?: lastFailure?.let { "роутер пока не отвечает ($it)" }
                     ?: "роутер пока не отвечает"
                 OperationLog.add(OperationRules.heartbeatText(elapsedMinutes, state), profile.id)
-                ProbeLogger.event(
+                DiagHooks.event(
                     "heartbeat",
                     mapOf("elapsedMinutes" to elapsedMinutes, "profileId" to profile.id),
                 )
@@ -504,7 +504,7 @@ class OperationCoordinator(
 
     /** Дублирует HTTP-трассировку драйвера в зонды (без тел запросов и секретов). */
     private fun traceToProbe(trace: HttpTrace, profileId: Long) {
-        ProbeLogger.event(
+        DiagHooks.event(
             "http",
             mapOf(
                 "method" to trace.method,

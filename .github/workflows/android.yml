@@ -1,5 +1,5 @@
 # CI сборки HomeRouterWatchDog: тесты JVM, debug APK и (при наличии секретов) подписанный release APK.
-# Секреты release-подписи хранятся только в GitHub Secrets и в gdrive:!projects/notes/secrets/HomeRouterWatchDog.
+# Секреты подписи хранятся только в GitHub Secrets и в gdrive:!projects/Github/HomeRouterWatchDog/secrets/.
 name: Android CI
 
 on:
@@ -18,6 +18,10 @@ jobs:
       HRWD_KEYSTORE_PASSWORD: ${{ secrets.HRWD_KEYSTORE_PASSWORD }}
       HRWD_KEY_ALIAS: ${{ secrets.HRWD_KEY_ALIAS }}
       HRWD_KEY_PASSWORD: ${{ secrets.HRWD_KEY_PASSWORD }}
+      HRWD_DEBUG_KEYSTORE_BASE64: ${{ secrets.HRWD_DEBUG_KEYSTORE_BASE64 }}
+      HRWD_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.HRWD_DEBUG_KEYSTORE_PASSWORD }}
+      HRWD_DEBUG_KEY_ALIAS: ${{ secrets.HRWD_DEBUG_KEY_ALIAS }}
+      HRWD_DEBUG_KEY_PASSWORD: ${{ secrets.HRWD_DEBUG_KEY_PASSWORD }}
     steps:
       # 1. Получаем исходники репозитория.
       - name: Checkout
@@ -38,9 +42,15 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --console=plain
 
-      # 5. Debug APK собирается всегда и прикладывается артефактом.
+      # 5. Debug APK собирается всегда и прикладывается артефактом; при наличии
+      #    HRWD_DEBUG_* подписывается постоянным debug-ключом (иначе — стандартным debug-ключом CI).
       - name: Build debug APK
-        run: ./gradlew assembleDebug --console=plain
+        run: |
+          if [ -n "$HRWD_DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$HRWD_DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+            export HRWD_DEBUG_KEYSTORE_FILE="$RUNNER_TEMP/debug.keystore"
+          fi
+          ./gradlew assembleDebug --console=plain
 
       # 6. Release-подпись: если секреты не заданы, шаг пропускается (unsigned release не публикуем).
       - name: Build signed release APK

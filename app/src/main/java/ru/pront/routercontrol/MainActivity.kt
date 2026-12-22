@@ -32,11 +32,6 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.databinding.ActivityMainBinding
-import ru.pront.routercontrol.debug.CrashReporter
-import ru.pront.routercontrol.debug.DebugBridge
-import ru.pront.routercontrol.debug.DebugConfig
-import ru.pront.routercontrol.debug.EarlyDiag
-import ru.pront.routercontrol.debug.ProbeLogger
 import ru.pront.routercontrol.log.OperationLog
 import ru.pront.routercontrol.schedule.RepeatMode
 import ru.pront.routercontrol.schedule.ScheduleAction
@@ -73,10 +68,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Создаёт экран, подключает кнопки и начинает наблюдать за состоянием ViewModel. */
     override fun onCreate(savedInstanceState: Bundle?) {
-        EarlyDiag.append(this, "main_onCreate_start")
+        DiagHooks.early(this, "main_onCreate_start")
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        DiagHooks.onMainCreate(this, binding)
 
         // Навигация и основные кнопки: настройки, обновление статуса, очистка журнала.
         binding.btnSettings.setOnClickListener {
@@ -93,10 +89,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnAddSchedule.setOnClickListener { showAddScheduleDialog() }
         binding.btnSchedulePermissions.setOnClickListener { openSchedulePermissionSettings() }
 
-        // Отладочная панель видна только при включённом секретном режиме владельца.
-        renderDebugPanel()
-
-        EarlyDiag.append(this, "main_onCreate_done")
+        DiagHooks.early(this, "main_onCreate_done")
         // Подписка на состояние ViewModel: перерисовываем экран только пока Activity видима.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -111,35 +104,13 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onResume() {
         super.onResume()
-        // Возвращаясь из настроек, перечитываем видимость отладочной панели (режим могли включить).
-        renderDebugPanel()
+        // Возвращаясь из настроек, перечитываем видимость отладочной панели (только debug-вариант).
+        DiagHooks.onMainResume(this, binding)
         lifecycleScope.launch {
             runCatching { container.scheduleManager.ensureInitialized() }
             renderSchedule()
         }
         viewModel.refreshStatus()
-    }
-
-    /** Показывает/скрывает отладочную панель по runtime-флагу секретного режима владельца. */
-    private fun renderDebugPanel() {
-        val enabled = DebugConfig.isEnabled
-        binding.debugPanel.visibility = if (enabled) View.VISIBLE else View.GONE
-        binding.btnSimulate.setOnClickListener {
-            if (DebugConfig.isEnabled) runSimulation() else renderDebugPanel()
-        }
-        // Явный возврат из отладочного режима в обычный: панель видна только пока режим включён.
-        binding.btnExitDebugMode.setOnClickListener { exitDebugMode() }
-    }
-
-    /** Выключает отладочный режим, останавливает мост/зонды/перехват падений и скрывает панель. */
-    private fun exitDebugMode() {
-        val app = applicationContext
-        DebugConfig.clear(app)
-        DebugBridge.stop()
-        ProbeLogger.reconfigure(app)
-        CrashReporter.uninstall()
-        renderDebugPanel()
-        Toast.makeText(this, "Обычный режим включён", Toast.LENGTH_SHORT).show()
     }
 
     // ------------------------------------------------------------- main screen
@@ -620,17 +591,5 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
-    }
-
-    // ------------------------------------------------------------- debug tools
-
-    /** Запускает отладочную симуляцию сценариев и показывает сводку в журнале/тосте. */
-    private fun runSimulation() {
-        // Симуляция не трогает реальный роутер и выполняется в фоне; итог показываем тостом.
-        Toast.makeText(this, "Симуляция запущена…", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            val summary = container.simulation.runAll()
-            Toast.makeText(this@MainActivity, summary.take(400), Toast.LENGTH_LONG).show()
-        }
     }
 }

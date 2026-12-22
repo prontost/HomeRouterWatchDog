@@ -2,10 +2,17 @@
 
 > Документ создан по просьбе оператора, чтобы не потерять контекст при сжатии сессии.
 > Репозиторий: `prontost/HomeRouterWatchDog`, ветка `main`.
-> Дата фиксации: 2026-12-21; актуализировано 2026-12-22 (v2.1.0).
-> Статус: архитектурные решения реализованы в v2 (Room/DataStore/Keystore, драйвер H734GP, координатор без таймаута, зонды, симуляция, CI, release-подпись). Документ сохранён как сводка требований и диалога; актуальное состояние кода — в `AGENTS.md` и `README.md`.
+> Дата фиксации: 2026-12-21; актуализировано 2026-12-22 (v2.2.0).
+> Статус: архитектурные решения реализованы в v2 (Room/DataStore/Keystore, драйвер H734GP, координатор без таймаута, зонды, симуляция, CI, постоянные release/debug-подписи). Документ сохранён как сводка требований и диалога; актуальное состояние кода — в `AGENTS.md` и `README.md`.
 >
-> Актуальные уточнения v2.1.0:
+> Актуальные уточнения v2.2.0:
+> - два варианта сборки: **release** (`ru.pront.routercontrol`, `2.2.0`, `versionCode 13`, постоянная подпись `hrwd-release`) — чистый production без отладочного пакета, бэкенда, токенов, скрытого диалога и симуляции; **debug** (`ru.pront.routercontrol.debug`, `2.2.0-debug`, `versionCode 13`, постоянная подпись `hrwd-debug`) — ставится рядом с release, сохраняет отладку и зашитые адрес/токен бэкенда по умолчанию;
+> - отладочный код вынесен в `app/src/debug`, no-op `DiagHooks` — в `app/src/release`; общий код вызывает только `DiagHooks`;
+> - скрытый диалог/жест/панель симуляции и debug-компоненты манифеста присутствуют только в debug-APK;
+> - секреты подписи и бэкенда централизованно лежат в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`, рабочая копия на VPS — `/root/.secrets/HomeRouterWatchDog/`; ключи подписи постоянные, ручной `versionCode`, переустановка при смене ключей допустима;
+> - APK публикуются только в `gdrive:!projects/Github/HomeRouterWatchDog/`: `HomeRouterWatchDog-<version>.apk` (release) и `HomeRouterWatchDog-<version>-debug.apk` (debug), старые APK из папки удаляются; на телефон в `~/storage/shared/Download/HomeRouterWatchDog/` APK больше не складывать;
+> - по требованию владельца отладочный бэкенд удалён с VPS (`hrwd-probe.service`, `/root/hrwd`); исходники и инструкция повторного развёртывания — `debug-backend/README.md`;
+> - уточнения v2.1.0:
 > - адрес и токен отладочного бэкенда **зашиты в сборку по умолчанию** (`BuildConfig.DEFAULT_PROBE_ENDPOINT`/`DEFAULT_PROBE_TOKEN`): Gradle читает `/root/hrwd/runtime.env` и `/root/hrwd/token` на VPS (или `-PhrwdDefaultEndpoint`/`-PhrwdDefaultToken`, env `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN`), в диалоге они уже подставлены; runtime-переопределение и шифрование Keystore сохранены; совпавшие с дефолтом значения не сохраняются как override;
 > - уточнения v2.0.9:
 > - исправлен запуск: `DebugConfig.init` безопасно берёт контекст в `App.attachBaseContext` (где `applicationContext` может быть null), ошибки инициализации отладки не роняют приложение;
@@ -77,7 +84,7 @@
 ### 1.4. P1: секреты, release, CI
 
 - **Шифрование секретов** через Android Keystore (AES-GCM), с одноразовой миграцией старых plaintext-значений. Логин/пароль роутера и пароль Wi-Fi не должны лежать в открытом виде.
-- **Release-подпись:** сгенерировать keystore на VPS, сохранить в `gdrive:!projects/notes/secrets/`, подключить `signingConfig` через переменные окружения; в Git секреты не коммитить.
+- **Release-подпись:** постоянный keystore хранится в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/` (рабочая копия `/root/.secrets/HomeRouterWatchDog/release.keystore`), подключается через переменные окружения `HRWD_KEYSTORE_FILE`/`HRWD_KEYSTORE_PASSWORD`/`HRWD_KEY_ALIAS`/`HRWD_KEY_PASSWORD`; debug-подпись — `debug.keystore` и `HRWD_DEBUG_*`; в Git секреты не коммитить.
 - **CI:** GitHub Actions workflow (тесты + debug/release сборка), Gradle wrapper для воспроизводимости.
 - **Комментарии и аннотация:** в корневой `AGENTS.md` добавить строгое правило:
   - каждый класс, функция, логический блок и группа блоков имеют комментарий: зачем, с чем связан, как работает, из каких соображений сделан;
@@ -87,12 +94,12 @@
 
 ### 1.5. Зонды и тестирование
 
-- **Отладочный режим владельца (runtime, по умолчанию выключен):** включается скрытым жестом в настройках (7 нажатий по заголовку за 5 с). Адрес и токен бэкенда по умолчанию зашиты в сборку (`BuildConfig.DEFAULT_PROBE_ENDPOINT`/`DEFAULT_PROBE_TOKEN`; источник на VPS — `/root/hrwd/runtime.env` и `/root/hrwd/token`, см. `debug-backend/README.md`), поэтому в служебном диалоге они уже подставлены и вводить их вручную не нужно. Переопределение в диалоге сохраняется в SharedPreferences (пользовательский токен шифруется Android Keystore); совпадающие с дефолтом значения не сохраняются, поэтому новая сборка с новыми дефолтами подхватывает их. При включённом режиме `ProbeLogger` отправляет события `POST /probe` в реальном времени на бэкенд (`debug-backend/server.py`), локальных файлов на телефоне нет. Бэкенд можно развернуть заново на любом VPS; данные на VPS ротируются до 1000 записей на файл.
+- **Отладочный режим владельца (runtime, по умолчанию выключен, только debug-вариант):** включается скрытым жестом в настройках (7 нажатий по заголовку за 5 с). Адрес и токен бэкенда по умолчанию зашиты только в debug-сборку (`BuildConfig.DEFAULT_PROBE_ENDPOINT`/`DEFAULT_PROBE_TOKEN`; источник — `/root/.secrets/HomeRouterWatchDog/backend.env` и `probe-token.txt`, см. `debug-backend/README.md`), поэтому в служебном диалоге они уже подставлены и вводить их вручную не нужно. Release не содержит `DEFAULT_PROBE_*`, debug-классов, скрытого диалога и симуляции. Переопределение в диалоге сохраняется в SharedPreferences (пользовательский токен шифруется Android Keystore); совпадающие с дефолтом значения не сохраняются, поэтому новая сборка с новыми дефолтами подхватывает их. При включённом режиме `ProbeLogger` отправляет события `POST /probe` в реальном времени на бэкенд (`debug-backend/server.py`), локальных файлов на телефоне нет. Бэкенд можно развернуть заново на любом VPS; данные на VPS ротируются до 1000 записей на файл.
 - События зондов: старт/шаг операции, Wi-Fi есть/нет, SSID, HTTP-метод/URL/код/время, режим и `wan_connection`, отмена новым действием, ошибки.
 - **Симуляция (при включённом отладочном режиме):** фейковый Wi-Fi и фейковый драйвер; сценарии «нормально», «роутер долго грузится», «Wi-Fi не появился», «другая сеть», «новое действие отменяет старое». Возврат в обычный режим — кнопка «Выйти в обычный режим» в скрытом диалоге и на главном экране при включённой отладке (останавливает мост, очищает зонды, восстанавливает обработчик падений, стирает настройки и скрывает панель).
 - **JVM/Robolectric-тесты:** координатор и отмена, отсутствие таймаута, SSID-несовпадение, драйвер, миграция, Keystore-обёртка, расписание.
-- **Сборка на VPS:** установить JDK 17, Android SDK (`platforms;android-34`, `build-tools;34.0.0`), Gradle 8.7 / wrapper. Собрать `testDebugUnitTest` и `assembleDebug`.
-- **Установка на S23+:** APK кладётся в `~/storage/shared/Download/HomeRouterWatchDog/` под именем `HomeRouterWatchDog-<version>.apk` (без `-debug` в имени файла); старые `.apk` из этой папки удаляются; оператор устанавливает вручную. Без USB-отладки.
+- **Сборка на VPS:** установить JDK 17, Android SDK (`platforms;android-34`, `build-tools;34.0.0`), Gradle 8.7 / wrapper. Собрать `testDebugUnitTest assembleRelease assembleDebug` с env из `/root/.secrets/HomeRouterWatchDog/release.env` и `debug.env`.
+- **Публикация и установка:** APK не кладутся в `~/storage/shared/Download/HomeRouterWatchDog/` на телефоне; готовая пара загружается только в `gdrive:!projects/Github/HomeRouterWatchDog/` — `HomeRouterWatchDog-<version>.apk` (release) и `HomeRouterWatchDog-<version>-debug.apk` (debug), старые `.apk` из этой папки удаляются; оператор забирает их с Google Диска на телефон и устанавливает вручную. Без USB-отладки.
 - **Реальный роутер:** оператор разрешил не только read-only. Учитывать, что при подключении телефона к домашнему Wi-Fi интернет/Tailscale/sshd могут отвалиться, SSH-сессия может оборваться. Зонды и файлы забирать после восстановления связи; критические команды не должны зависеть от живой сессии.
 
 ### 1.6. Порядок выполнения
@@ -105,7 +112,7 @@
 6. Переделать UI: выпадающий список роутеров, настройки профиля, главный экран, расписание/журнал по профилю.
 7. Добавить зонды, симуляцию, тесты.
 8. Release-подпись + CI.
-9. Собрать APK, положить в `~/storage/shared/Download/HomeRouterWatchDog/`, удалить старые APK.
+9. Собрать release- и debug-APK, опубликовать в `gdrive:!projects/Github/HomeRouterWatchDog/` под именами `HomeRouterWatchDog-<version>.apk` и `HomeRouterWatchDog-<version>-debug.apk`, удалить старые APK из папки на Диске (на телефон в Download APK не складывать).
 10. Прогнать тесты, обновить документацию, закоммитить и запушить в `main`.
 
 ### 1.7. Критерии готовности
@@ -117,7 +124,7 @@
 - Wi-Fi: событие + пинок не хуже текущего; SSID-несовпадение блокирует изменение WAN; HTTP-проверка внутри драйвера.
 - Нет фиксированного таймаута; новое действие отменяет старое; отдельной кнопки «Отменить» нет.
 - Логи конкретные, heartbeat в минутах, секреты зашифрованы.
-- Зонды и симуляция работают; APK лежит в `~/storage/shared/Download/HomeRouterWatchDog/`.
+- Зонды и симуляция работают только в debug-варианте; release чистый production; готовые APK опубликованы в `gdrive:!projects/Github/HomeRouterWatchDog/`.
 - В `AGENTS.md` есть аннотация и строгое правило комментариев; код прокомментирован поблочно.
 
 ---
@@ -201,7 +208,7 @@
 - Таймаут — предохранитель, иначе операция повиснет, гейт занят, служба жжёт батарею, следующее расписание блокируется.
 - Попытки не нужны при событийной модели; heartbeat — настройка.
 - `RouterDriver`/DataStore/Room — на будущее; для одного роутера не обязательны; но позже оператор решил делать структуру сразу.
-- APK — в `~/storage/shared/Download/HomeRouterWatchDog/`, старые удалить; `termux-open`/установщик; wireless debugging через hotspot жены не поможет, потому что VPS не в подсети раздачи, а Tailscale не гарантирует доступ к adbd; выключение раздачи оборвёт соединение.
+- APK — только в `gdrive:!projects/Github/HomeRouterWatchDog/` (пара release/debug), старые удалить; на телефоне оператор забирает их с Google Диска и устанавливает вручную; wireless debugging через hotspot жены не поможет, потому что VPS не в подсети раздачи, а Tailscale не гарантирует доступ к adbd; выключение раздачи оборвёт соединение.
 
 ### 2.5. Решения оператора по архитектуре
 
@@ -245,8 +252,8 @@
 | Секреты | Android Keystore, миграция |
 | Release/CI | Да: keystore на VPS, gdrive-секреты, GitHub Actions, wrapper |
 | Комментарии | Строгое правило в `AGENTS.md` + аннотация приложения + поблочные комментарии во всём коде |
-| Зонды | Секретный runtime-режим владельца: `POST /probe` на бэкенд, без локальных файлов; адрес/токен по умолчанию зашиты в сборку из `/root/hrwd`, можно переопределить; симуляция |
-| APK | В `~/storage/shared/Download/HomeRouterWatchDog/HomeRouterWatchDog-<version>.apk` (без `-debug` в имени файла), старые `.apk` удалить |
+| Зонды | Только debug-вариант: секретный runtime-режим владельца, `POST /probe` на бэкенд, без локальных файлов; адрес/токен по умолчанию зашиты в debug-сборку из `/root/.secrets/HomeRouterWatchDog/backend.env`, можно переопределить; симуляция; release без отладки |
+| APK | Только в `gdrive:!projects/Github/HomeRouterWatchDog/`: `HomeRouterWatchDog-<version>.apk` (release, `ru.pront.routercontrol`) и `HomeRouterWatchDog-<version>-debug.apk` (debug, `ru.pront.routercontrol.debug`), старые `.apk` удалить |
 | Тесты | VPS: JVM/Robolectric; S23+ установка; реальный роутер — с осторожностью из-за обрыва Tailscale/sshd |
 
 ---
@@ -258,5 +265,5 @@
 3. Обновить `AGENTS.md` (аннотация + правило комментариев).
 4. Реализовать архитектуру и P0/P1 по разделам 1.2–1.4.
 5. Добавить зонды/симуляцию/тесты.
-6. Собрать APK, положить в `~/storage/shared/Download/HomeRouterWatchDog/`, удалить старые APK.
+6. Собрать release/debug APK, опубликовать в `gdrive:!projects/Github/HomeRouterWatchDog/`, удалить старые APK из папки на Диске (не в Download на телефоне).
 7. Прогнать тесты, закоммитить и запушить в `main`.

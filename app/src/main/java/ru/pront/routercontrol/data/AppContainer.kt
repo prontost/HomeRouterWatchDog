@@ -10,7 +10,6 @@ import ru.pront.routercontrol.data.repo.ProfileRepository
 import ru.pront.routercontrol.data.repo.ScheduleRepository
 import ru.pront.routercontrol.data.secrets.KeystoreSecretStore
 import ru.pront.routercontrol.data.secrets.SecretStore
-import ru.pront.routercontrol.debug.DebugSimulation
 import ru.pront.routercontrol.domain.OperationCoordinator
 import ru.pront.routercontrol.router.RouterDriverRegistry
 import ru.pront.routercontrol.schedule.ScheduleManager
@@ -69,9 +68,6 @@ class AppContainer(context: Context) {
 
     /** Планировщик расписания (AlarmManager). */
     val scheduleManager = ScheduleManager(app, schedules, profiles)
-
-    /** Отладочная симуляция сценариев (только при включённом отладочном режиме владельца). */
-    val simulation = DebugSimulation()
 
     /**
      * Одноразовая миграция старых SharedPreferences в Room/DataStore/Keystore и гарантия

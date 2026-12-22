@@ -15,8 +15,9 @@ plugins {
 // Откуда берутся значения по умолчанию (по убыванию приоритета):
 // 1. Gradle-свойства `-PhrwdDefaultEndpoint=...` и `-PhrwdDefaultToken=...`;
 // 2. переменные окружения `HRWD_DEFAULT_ENDPOINT` и `HRWD_DEFAULT_TOKEN`;
-// 3. рабочий VPS: `/root/hrwd/runtime.env` (HRWD_BIND/HRWD_PORT) и `/root/hrwd/token`.
-// Токен в Git не попадает: на VPS он читается из файла во время сборки.
+// 3. локальные секреты из Google Drive: `/root/.secrets/HomeRouterWatchDog/backend.env`
+//    (HRWD_DEFAULT_ENDPOINT/HRWD_DEFAULT_TOKEN) либо `/root/hrwd/runtime.env` + `/root/hrwd/token`.
+// Токен в Git не попадает: он читается из файла секретов во время сборки.
 fun parseHrwdEnv(file: File): Map<String, String> {
     if (!file.isFile) return emptyMap()
     return file.readLines(Charsets.UTF_8)
@@ -34,13 +35,18 @@ fun firstNonBlank(vararg values: String?): String =
 fun asBuildConfigString(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+val localSecretsDir = File(System.getenv("HRWD_SECRETS_DIR") ?: "/root/.secrets/HomeRouterWatchDog")
+val backendEnv = parseHrwdEnv(File(localSecretsDir, "backend.env"))
 val hrwdRuntime = parseHrwdEnv(File("/root/hrwd/runtime.env"))
 val hrwdVpsToken = runCatching {
     File("/root/hrwd/token").takeIf { it.isFile }?.readText(Charsets.UTF_8)
+}.getOrNull() ?: runCatching {
+    File(localSecretsDir, "probe-token.txt").takeIf { it.isFile }?.readText(Charsets.UTF_8)
 }.getOrNull()
 val defaultProbeEndpoint: String = firstNonBlank(
     findProperty("hrwdDefaultEndpoint") as String?,
     System.getenv("HRWD_DEFAULT_ENDPOINT"),
+    backendEnv["HRWD_DEFAULT_ENDPOINT"],
     System.getenv("HRWD_BIND")?.let { host ->
         "http://$host:${System.getenv("HRWD_PORT") ?: hrwdRuntime["HRWD_PORT"] ?: "8787"}"
     },
@@ -51,6 +57,7 @@ val defaultProbeEndpoint: String = firstNonBlank(
 val defaultProbeToken: String = firstNonBlank(
     findProperty("hrwdDefaultToken") as String?,
     System.getenv("HRWD_DEFAULT_TOKEN"),
+    backendEnv["HRWD_DEFAULT_TOKEN"],
     hrwdVpsToken,
 )
 
@@ -62,6 +69,13 @@ val releaseKeystorePassword: String? = System.getenv("HRWD_KEYSTORE_PASSWORD")
 val releaseKeyAlias: String? = System.getenv("HRWD_KEY_ALIAS")
 val releaseKeyPassword: String? = System.getenv("HRWD_KEY_PASSWORD")
 
+// Параметры постоянной debug-подписи: чтобы обновления debug-сборки ставились поверх
+// предыдущей без удаления приложения. Если переменных нет — используется обычный debug-ключ AGP.
+val debugKeystoreFile: String? = System.getenv("HRWD_DEBUG_KEYSTORE_FILE")
+val debugKeystorePassword: String? = System.getenv("HRWD_DEBUG_KEYSTORE_PASSWORD")
+val debugKeyAlias: String? = System.getenv("HRWD_DEBUG_KEY_ALIAS")
+val debugKeyPassword: String? = System.getenv("HRWD_DEBUG_KEY_PASSWORD")
+
 android {
     namespace = "ru.pront.routercontrol"
     compileSdk = 34
@@ -70,15 +84,10 @@ android {
         applicationId = "ru.pront.routercontrol"
         minSdk = 26
         targetSdk = 34
-        // Версия 2.1.0 — адрес и токен отладочного бэкенда по умолчанию зашиты в сборку
-        // (читаются из /root/hrwd на VPS), runtime-переопределение и выход в обычный режим сохранены.
-        versionCode = 12
-        versionName = "2.1.0"
-
-        // Значения отладочного бэкенда по умолчанию; видны в BuildConfig и используются DebugConfig,
-        // пока владелец не переопределил их в скрытом диалоге.
-        buildConfigField("String", "DEFAULT_PROBE_ENDPOINT", asBuildConfigString(defaultProbeEndpoint))
-        buildConfigField("String", "DEFAULT_PROBE_TOKEN", asBuildConfigString(defaultProbeToken))
+        // Версия 2.2.0 — раздельные release (production, без отладки) и debug (с отладкой).
+        // versionCode задаётся вручную; автообновление и внутренний контроль версий не внедряются.
+        versionCode = 13
+        versionName = "2.2.0"
     }
 
     signingConfigs {
@@ -92,19 +101,36 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+        if (debugKeystoreFile != null && debugKeystorePassword != null &&
+            debugKeyAlias != null && debugKeyPassword != null
+        ) {
+            create("debugPersistent") {
+                storeFile = file(debugKeystoreFile)
+                storePassword = debugKeystorePassword
+                keyAlias = debugKeyAlias
+                keyPassword = debugKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Только production-код: без debug-пакета, скрытого диалога, симуляции и бэкенда.
             // Если переменные окружения заданы — подписываем; иначе release не ставится,
             // но это явно видно по имени файла app-release-unsigned.apk.
             signingConfig = signingConfigs.findByName("release")
         }
         debug {
-            // Debug и release используют один applicationId, чтобы debug-сборка
-            // обновляла установленное приложение, а не ставилась рядом.
+            // Debug ставится рядом с release как отдельное приложение и сохраняет отладку.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
             isMinifyEnabled = false
+            // Значения отладочного бэкенда по умолчанию только в debug-сборке.
+            buildConfigField("String", "DEFAULT_PROBE_ENDPOINT", asBuildConfigString(defaultProbeEndpoint))
+            buildConfigField("String", "DEFAULT_PROBE_TOKEN", asBuildConfigString(defaultProbeToken))
+            signingConfig = signingConfigs.findByName("debugPersistent")
+                ?: signingConfigs.getByName("debug")
         }
     }
 
