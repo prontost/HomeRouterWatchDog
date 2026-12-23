@@ -26,6 +26,8 @@
 Отображаемое имя приложения в обоих вариантах — **«Управление интернетом»**, поэтому в списке приложений их различает только package: release — `ru.pront.routercontrol`, debug — `ru.pront.routercontrol.debug`. `minSdk 26` (Android 8.0+), `targetSdk/compileSdk 34`; проверено на Samsung Galaxy A30 (Android 11) и S23+ (Android 16).
 
 > **Обновление со старой 2.1.0:** в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и содержали отладочный код в общем `main`. Если новая release-сборка не ставится обновлением поверх старой (например, из-за смены ключа подписи) или после обновления осталась версия 2.1.0, удалите старое приложение и установите `HomeRouterWatchDog-2.2.1.apk` заново. Проверить установленную версию на телефоне через Termux: `pm list packages --show-versioncode | grep routercontrol` (должно быть `versionCode:14`). Обновление с 2.2.0 (та же постоянная подпись) ставится поверх обычным образом.
+>
+> **Обновление с v1.0.0:** версия 1.0.0 (`versionCode 1`) подписана старым debug-ключом, поэтому release 2.2.1 поверх неё не устанавливается. Её APK сохранён в `gdrive:!projects/Github/HomeRouterWatchDog/backups/HomeRouterWatchDog-1.0.0-versionCode1-debug.apk`. Для безопасной проверки можно временно поставить debug-вариант `ru.pront.routercontrol.debug` рядом с v1; для замены v1 на release её нужно удалить (`adb uninstall ru.pront.routercontrol`), данные v1 при этом удаляются.
 
 ### Секретный отладочный режим (только debug)
 
