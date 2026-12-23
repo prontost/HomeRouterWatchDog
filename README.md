@@ -9,6 +9,7 @@
 - **Wi-Fi по событиям:** ожидание сети через `NetworkCallback` с редким «пинком» сканированию (`WifiAutoConnect`) без счётчика попыток; автоподключение через `WifiNetworkSuggestion`.
 - **Проверка SSID:** подключение к чужой сети прерывает операцию до изменения WAN; если SSID прочитать нельзя — запись в журнал и продолжение.
 - **Расписание:** по умолчанию **06:00 — включить**, **22:00 — выключить** ежедневно. Кнопки «+» и «−» позволяют добавлять и удалять действия: ежедневно, по дням недели, каждые N минут (бесконечно) или один раз. Действия выполняются в фоне через `AlarmManager` и foreground-службу.
+- **Разрешения до первого использования:** при входе на главный экран мастер последовательно получает все недостающие доступы — runtime-разрешения (геолокация «При использовании» + «Точно», на Android 13+ устройства поблизости и уведомления), точные будильники (Android 12+), исключение из оптимизации батареи и включённую геолокацию. Пока есть недостающий доступ, на экране виден баннер «Продолжить настройку», а ручные действия и добавление расписания не запускаются без завершения мастера.
 - **Heartbeat:** запись в журнал во время ожидания раз в N минут (настройка профиля 0–60, по умолчанию 5; 0 — выключено).
 - **Честный статус:** пока состояние уточняется или идёт операция, старый статус не показывается — только факт проверки/операции.
 - **Журнал:** конкретные строки о Wi-Fi, HTTP-методе/коде/времени ответа, состоянии роутера, причине невыполнения и замене действия; хранится в Room, без паролей и токенов.
@@ -19,12 +20,12 @@
 
 | Вариант | Package (applicationId) | Версия | Назначение |
 |---|---|---|---|
-| **release** | `ru.pront.routercontrol` | `2.2.0` (`versionCode 13`) | Production: только обычный функционал, без отладочного кода, бэкенда, токенов, скрытого диалога и симуляции |
-| **debug** | `ru.pront.routercontrol.debug` | `2.2.0-debug` (`versionCode 13`) | Для разработки: ставится рядом с release; содержит отладочный пакет, скрытый жест/диалог, симуляцию и встроенные по умолчанию адрес/токен бэкенда |
+| **release** | `ru.pront.routercontrol` | `2.2.1` (`versionCode 14`) | Production: только обычный функционал, без отладочного кода, бэкенда, токенов, скрытого диалога и симуляции |
+| **debug** | `ru.pront.routercontrol.debug` | `2.2.1-debug` (`versionCode 14`) | Для разработки: ставится рядом с release; содержит отладочный пакет, скрытый жест/диалог, симуляцию и встроенные по умолчанию адрес/токен бэкенда |
 
 Отображаемое имя приложения в обоих вариантах — **«Управление интернетом»**, поэтому в списке приложений их различает только package: release — `ru.pront.routercontrol`, debug — `ru.pront.routercontrol.debug`. `minSdk 26` (Android 8.0+), `targetSdk/compileSdk 34`; проверено на Samsung Galaxy A30 (Android 11) и S23+ (Android 16).
 
-> **Обновление со старой 2.1.0:** в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и содержали отладочный код в общем `main`. Если новая release-сборка 2.2.0 не ставится обновлением поверх старой (например, из-за смены ключа подписи) или после обновления осталась версия 2.1.0, удалите старое приложение и установите `HomeRouterWatchDog-2.2.0.apk` заново. Проверить установленную версию на телефоне через Termux: `pm list packages --show-versioncode | grep routercontrol` (должно быть `versionCode:13`).
+> **Обновление со старой 2.1.0:** в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и содержали отладочный код в общем `main`. Если новая release-сборка не ставится обновлением поверх старой (например, из-за смены ключа подписи) или после обновления осталась версия 2.1.0, удалите старое приложение и установите `HomeRouterWatchDog-2.2.1.apk` заново. Проверить установленную версию на телефоне через Termux: `pm list packages --show-versioncode | grep routercontrol` (должно быть `versionCode:14`). Обновление с 2.2.0 (та же постоянная подпись) ставится поверх обычным образом.
 
 ### Секретный отладочный режим (только debug)
 
@@ -59,12 +60,12 @@ cd /tmp/opencode/HomeRouterWatchDog
 ./gradlew clean testDebugUnitTest testReleaseUnitTest assembleRelease assembleDebug --console=plain
 ```
 
-Тесты: в debug — 30 (включая `DebugConfigTest`), в release — 28 (только общие JVM-тесты капчи, протокола, расписания и правил операций).
+Тесты: в debug — 34 (включая `DebugConfigTest`), в release — 32 (общие JVM-тесты капчи, протокола, расписания, правил операций и плана разрешений).
 
 Результаты:
 
-- `app/build/outputs/apk/release/app-release.apk` — **release**, package `ru.pront.routercontrol`, версия `2.2.0`; подпись постоянным ключом `hrwd-release`.
-- `app/build/outputs/apk/debug/app-debug.apk` — **debug**, package `ru.pront.routercontrol.debug`, версия `2.2.0-debug`; подпись постоянным ключом `hrwd-debug`.
+- `app/build/outputs/apk/release/app-release.apk` — **release**, package `ru.pront.routercontrol`, версия `2.2.1`; подпись постоянным ключом `hrwd-release`.
+- `app/build/outputs/apk/debug/app-debug.apk` — **debug**, package `ru.pront.routercontrol.debug`, версия `2.2.1-debug`; подпись постоянным ключом `hrwd-debug`.
 
 `versionCode` и `versionName` задаются вручную в `app/build.gradle.kts`; автообновление и внутренний контроль версий не внедряются. При смене ключа/подписи разовая переустановка приложения допустима.
 
@@ -94,7 +95,7 @@ CI (`.github/workflows/android.yml`) использует GitHub Secrets `HRWD_K
 ```bash
 BT=/opt/android-sdk/build-tools/34.0.0
 
-# Package/version/label: release — ru.pront.routercontrol 2.2.0, debug — ru.pront.routercontrol.debug 2.2.0-debug
+# Package/version/label: release — ru.pront.routercontrol 2.2.1, debug — ru.pront.routercontrol.debug 2.2.1-debug
 $BT/aapt2 dump badging app/build/outputs/apk/release/app-release.apk | grep -E '^package:|^application-label:'
 $BT/aapt2 dump badging app/build/outputs/apk/debug/app-debug.apk | grep -E '^package:|^application-label:'
 

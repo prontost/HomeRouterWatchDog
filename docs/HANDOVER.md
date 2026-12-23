@@ -2,16 +2,17 @@
 
 > Документ создан по просьбе оператора, чтобы не потерять контекст при сжатии сессии.
 > Репозиторий: `prontost/HomeRouterWatchDog`, ветка `main`.
-> Дата фиксации: 2026-12-21; актуализировано 2026-12-22 (v2.2.0).
+> Дата фиксации: 2026-12-21; актуализировано 2026-12-23 (v2.2.1).
 > Статус: архитектурные решения реализованы в v2 (Room/DataStore/Keystore, драйвер H734GP, координатор без таймаута, зонды, симуляция, CI, постоянные release/debug-подписи). Документ сохранён как сводка требований и диалога; актуальное состояние кода — в `AGENTS.md` и `README.md`.
 >
-> Актуальные уточнения v2.2.0:
-> - два варианта сборки: **release** (`ru.pront.routercontrol`, `2.2.0`, `versionCode 13`, постоянная подпись `hrwd-release`) — чистый production без отладочного пакета, бэкенда, токенов, скрытого диалога и симуляции; **debug** (`ru.pront.routercontrol.debug`, `2.2.0-debug`, `versionCode 13`, постоянная подпись `hrwd-debug`) — ставится рядом с release, сохраняет отладку и зашитые адрес/токен бэкенда по умолчанию;
+> Актуальные уточнения v2.2.1:
+> - **мастер разрешений перед первым использованием:** на главном экране баннер недостающих доступов и автоматический/ручной последовательный мастер (`permissions/AppPermissions`, `MainActivity`). Сначала одним runtime-запросом — точная и приблизительная геолокация (на Android 11+ «При использовании»/«Точно»), на Android 13+ также `NEARBY_WIFI_DEVICES` и `POST_NOTIFICATIONS`; затем `SCHEDULE_EXACT_ALARM` (Android 12+), исключение из оптимизации батареи и включённая системная геолокация. Пока есть недостающие разрешения, баннер остаётся видимым, а ручные действия и добавление расписания не запускаются без мастера; при отказе предлагаются «Повторить»/«Настройки приложения». План шагов покрыт JVM-тестами (`AppPermissionsTest`), тесты: debug 34 / release 32;
+> - два варианта сборки: **release** (`ru.pront.routercontrol`, `2.2.1`, `versionCode 14`, постоянная подпись `hrwd-release`) — чистый production без отладочного пакета, бэкенда, токенов, скрытого диалога и симуляции; **debug** (`ru.pront.routercontrol.debug`, `2.2.1-debug`, `versionCode 14`, постоянная подпись `hrwd-debug`) — ставится рядом с release, сохраняет отладку и зашитые адрес/токен бэкенда по умолчанию;
 > - отладочный код вынесен в `app/src/debug`, no-op `DiagHooks` — в `app/src/release`; общий код вызывает только `DiagHooks`;
 > - скрытый диалог/жест/панель симуляции и debug-компоненты манифеста присутствуют только в debug-APK;
 > - секреты подписи и бэкенда централизованно лежат в `gdrive:!projects/Github/HomeRouterWatchDog/secrets/`, рабочая копия на VPS — `/root/.secrets/HomeRouterWatchDog/`; ключи подписи постоянные, ручной `versionCode`, переустановка при смене ключей допустима;
 > - APK публикуются только в `gdrive:!projects/Github/HomeRouterWatchDog/`: `HomeRouterWatchDog-<version>.apk` (release) и `HomeRouterWatchDog-<version>-debug.apk` (debug), старые APK из папки удаляются; на телефон в `~/storage/shared/Download/HomeRouterWatchDog/` APK больше не складывать;
-> - новая release 2.2.0 может потребовать разовой переустановки после удаления старой 2.1.0 (в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и debug-код в `main`); проверять установленный `versionCode` через Termux `pm list packages --show-versioncode | grep routercontrol`; секреты для сборки на VPS восстанавливаются `rclone copy gdrive:!projects/Github/HomeRouterWatchDog/secrets/ /root/.secrets/HomeRouterWatchDog/`;
+> - новая release может потребовать разовой переустановки после удаления старой 2.1.0 (в 2.1.0 оба варианта имели один package `ru.pront.routercontrol` и debug-код в `main`); проверять установленный `versionCode` через Termux `pm list packages --show-versioncode | grep routercontrol`; секреты для сборки на VPS восстанавливаются `rclone copy gdrive:!projects/Github/HomeRouterWatchDog/secrets/ /root/.secrets/HomeRouterWatchDog/`; обновление с 2.2.0 (та же подпись) ставится поверх;
 > - по требованию владельца отладочный бэкенд удалён с VPS (`hrwd-probe.service`, `/root/hrwd`); исходники и инструкция повторного развёртывания — `debug-backend/README.md`;
 > - уточнения v2.1.0:
 > - адрес и токен отладочного бэкенда **зашиты в сборку по умолчанию** (`BuildConfig.DEFAULT_PROBE_ENDPOINT`/`DEFAULT_PROBE_TOKEN`): Gradle читает `/root/hrwd/runtime.env` и `/root/hrwd/token` на VPS (или `-PhrwdDefaultEndpoint`/`-PhrwdDefaultToken`, env `HRWD_DEFAULT_ENDPOINT`/`HRWD_DEFAULT_TOKEN`), в диалоге они уже подставлены; runtime-переопределение и шифрование Keystore сохранены; совпавшие с дефолтом значения не сохраняются как override;
@@ -250,6 +251,7 @@
 | Таймаут | Убрать; ждать до следующего действия |
 | Отмена | Новое действие отменяет старое; отдельной кнопки нет |
 | Heartbeat | Настройка профиля, минуты, по умолчанию 5, `0–60`, `0` — выкл. |
+| Разрешения | Мастер перед первым использованием: runtime (геолокация точно, Android 13+ Wi-Fi рядом и уведомления), точные будильники (Android 12+), батарея, включённая геолокация; без них действия и расписание заблокированы |
 | Секреты | Android Keystore, миграция |
 | Release/CI | Да: keystore на VPS, gdrive-секреты, GitHub Actions, wrapper |
 | Комментарии | Строгое правило в `AGENTS.md` + аннотация приложения + поблочные комментарии во всём коде |

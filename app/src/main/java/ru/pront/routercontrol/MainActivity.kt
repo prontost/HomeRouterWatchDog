@@ -1,14 +1,11 @@
 package ru.pront.routercontrol
 
-import android.Manifest
 import android.app.TimePickerDialog
 import android.content.DialogInterface
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
@@ -33,9 +30,9 @@ import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
 import ru.pront.routercontrol.databinding.ActivityMainBinding
 import ru.pront.routercontrol.log.OperationLog
+import ru.pront.routercontrol.permissions.AppPermissions
 import ru.pront.routercontrol.schedule.RepeatMode
 import ru.pront.routercontrol.schedule.ScheduleAction
-import ru.pront.routercontrol.schedule.ScheduleManager
 import ru.pront.routercontrol.schedule.ScheduleOperation
 import ru.pront.routercontrol.schedule.ScheduleTime
 import java.time.ZoneId
@@ -43,7 +40,8 @@ import java.time.ZoneId
 /**
  * Главный экран приложения.
  *
- * Отвечает только за отображение состояния из [MainViewModel] и запуск действий:
+ * Отвечает только за отображение состояния из [MainViewModel], запуск действий и
+ * централизованную выдачу разрешений перед первым корректным использованием:
  * подтверждение ручных операций, добавление/удаление расписания, очистка журнала,
  * переход в настройки и отладочные кнопки (только при включённом отладочном режиме владельца).
  * Вся бизнес-логика находится в координаторе и репозиториях.
@@ -61,10 +59,49 @@ class MainActivity : AppCompatActivity() {
     /** Число строк журнала на прошлом кадре — чтобы прокручивать список только при изменении. */
     private var lastLogCount = -1
 
-    /** Запрос разрешения на уведомления (Android 13+); результат обрабатывается системой. */
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
+    /** Идёт ли сейчас показ пояснения или системного экрана в рамках мастера разрешений. */
+    private var permissionFlowActive = false
+
+    /** Ждём ли результат системного запроса или системного экрана настроек. */
+    private var waitingForPermissionResult = false
+
+    /** Автоматически ли уже запускался мастер в этом экземпляре Activity (не повторять на onResume). */
+    private var permissionAutoPrompted = false
+
+    /** Какой шаг разрешений был открыт последним — нужен для повторной подсказки при отказе. */
+    private var currentPermissionStep: AppPermissions.Step? = null
+
+    /** Системный запрос runtime-разрешений (геолокация, Wi-Fi рядом, уведомления). */
+    private val runtimePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // Результат приходит после всех системных диалогов; проверяем фактические разрешения заново.
+        if (!waitingForPermissionResult) return@registerForActivityResult
+        waitingForPermissionResult = false
+        val step = currentPermissionStep ?: AppPermissions.Step.RUNTIME
+        currentPermissionStep = null
+        onPermissionAttemptFinished(step)
+    }
+
+    /**
+     * Запуск системных экранов настроек (точные будильники, экономия батареи,
+     * геолокация, карточка приложения). Один launcher на все переходы: при возврате
+     * снова проверяем снимок разрешений и продолжаем мастер со следующего шага.
+     */
+    private val permissionSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (!waitingForPermissionResult) return@registerForActivityResult
+        waitingForPermissionResult = false
+        val step = currentPermissionStep
+        currentPermissionStep = null
+        if (step != null) {
+            onPermissionAttemptFinished(step)
+        } else {
+            // Возврат после открытия карточки приложения без привязки к шагу: просто обновляем баннер.
+            renderPermissionGate()
+        }
+    }
 
     /** Создаёт экран, подключает кнопки и начинает наблюдать за состоянием ViewModel. */
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,6 +109,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // При пересоздании экрана не запускаем мастер повторно поверх уже показанного.
+        permissionAutoPrompted = savedInstanceState?.getBoolean(KEY_PERMISSION_PROMPTED) ?: false
         DiagHooks.onMainCreate(this, binding)
 
         // Навигация и основные кнопки: настройки, обновление статуса, очистка журнала.
@@ -87,7 +126,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnEnable.setOnClickListener { confirmAndStart(enable = true) }
         binding.btnDisable.setOnClickListener { confirmAndStart(enable = false) }
         binding.btnAddSchedule.setOnClickListener { showAddScheduleDialog() }
-        binding.btnSchedulePermissions.setOnClickListener { openSchedulePermissionSettings() }
+        // Кнопка баннера вручную продолжает мастер, если пользователь отложил его кнопкой «Позже».
+        binding.btnPermissions.setOnClickListener { startPermissionFlow() }
 
         DiagHooks.early(this, "main_onCreate_done")
         // Подписка на состояние ViewModel: перерисовываем экран только пока Activity видима.
@@ -96,6 +136,12 @@ class MainActivity : AppCompatActivity() {
                 viewModel.uiState.collect { render(it) }
             }
         }
+    }
+
+    /** Сохраняет факт автоматического показа мастера при повороте/пересоздании экрана. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_PERMISSION_PROMPTED, permissionAutoPrompted)
     }
 
     /**
@@ -110,13 +156,27 @@ class MainActivity : AppCompatActivity() {
             runCatching { container.scheduleManager.ensureInitialized() }
             renderSchedule()
         }
+        // Баннер всегда отражает актуальный набор недостающих разрешений, в том числе
+        // после возврата из системных настроек или настроек приложения.
+        renderPermissionGate()
         viewModel.refreshStatus()
+        // Перед первым корректным использованием один раз автоматически запускаем мастер:
+        // он последовательно получит runtime-разрешения, спецдоступы и включит геолокацию.
+        if (!permissionAutoPrompted) {
+            permissionAutoPrompted = true
+            if (!AppPermissions.isComplete(this)) {
+                startPermissionFlow()
+            }
+        }
     }
 
     // ------------------------------------------------------------- main screen
 
     /** Диалог подтверждения перед ручным действием (защита от случайного отключения). */
     private fun confirmAndStart(enable: Boolean) {
+        // Любое ручное действие — уже «использование»: без полного набора разрешений
+        // не запускаем его, а предлагаем сначала завершить мастер.
+        if (!ensurePermissionsForUse()) return
         if (!viewModel.hasCredentials()) {
             Toast.makeText(this, "Сначала укажите логин и пароль в настройках", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -325,98 +385,300 @@ class MainActivity : AppCompatActivity() {
             }
             binding.scheduleList.addView(row)
         }
-        renderSchedulePermissions()
+        // Конец списка расписания: обновляем и общий баннер разрешений.
+        renderPermissionGate()
     }
 
-    /** Показывает подсказки про точные будильники и экономию батареи. */
-    private fun renderSchedulePermissions() {
-        // Приоритет подсказок: сначала точные будильники (Android 12+), затем экономия батареи.
-        val exactOk = ScheduleManager.canScheduleExactAlarms(this)
-        val batteryOk = ScheduleManager.isIgnoringBatteryOptimizations(this)
-        when {
-            !exactOk -> {
-                binding.tvScheduleHint.visibility = View.VISIBLE
-                binding.tvScheduleHint.text =
-                    "Точные будильники не разрешены: Android может задержать запуск в 06:00 или 22:00."
-                binding.btnSchedulePermissions.visibility = View.VISIBLE
-                binding.btnSchedulePermissions.text = "Разрешить точный запуск"
-            }
-            !batteryOk -> {
-                binding.tvScheduleHint.visibility = View.VISIBLE
-                binding.tvScheduleHint.text =
-                    "Экономия батареи может задерживать фоновые действия расписания."
-                binding.btnSchedulePermissions.visibility = View.VISIBLE
-                binding.btnSchedulePermissions.text = "Отключить экономию батареи"
-            }
-            else -> {
-                binding.tvScheduleHint.visibility = View.GONE
-                binding.btnSchedulePermissions.visibility = View.GONE
-            }
+    // ---------------------------------------------------- permissions onboarding
+
+    /** Показывает компактный баннер, пока не выданы все необходимые разрешения. */
+    private fun renderPermissionGate() {
+        // Снимок читаем каждый раз: пользователь мог вернуться из системных настроек с изменениями.
+        val labels = AppPermissions.missingLabels(AppPermissions.snapshot(this))
+        if (labels.isEmpty()) {
+            binding.cardPermissions.visibility = View.GONE
+            return
         }
+        binding.cardPermissions.visibility = View.VISIBLE
+        binding.tvPermissionsHint.text =
+            "Для корректной работы не хватает разрешений: ${labels.joinToString("; ")}."
+        binding.btnPermissions.text = "Продолжить настройку"
     }
 
-    /** Открывает системные настройки точных будильников или оптимизации батареи. */
-    private fun openSchedulePermissionSettings() {
-        // Сначала пытаемся открыть точные настройки Android 12+; при отказе — общие настройки.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            !ScheduleManager.canScheduleExactAlarms(this)
-        ) {
-            try {
-                startActivity(
+    /**
+     * Запускает мастер разрешений с первого недостающего шага.
+     * Вызывается автоматически при входе на главный экран, по кнопке баннера и после
+     * возврата из системных настроек, когда предыдущий шаг выполнен.
+     */
+    private fun startPermissionFlow() {
+        if (waitingForPermissionResult || permissionFlowActive) return
+        // Сначала обновляем баннер: если всё уже выдано, мастер не нужен.
+        renderPermissionGate()
+        val snapshot = AppPermissions.snapshot(this)
+        val step = AppPermissions.missingSteps(snapshot).firstOrNull()
+        if (step == null) {
+            permissionFlowActive = false
+            DiagHooks.event("permissions_complete")
+            return
+        }
+        DiagHooks.event("permissions_step", mapOf("step" to step.name))
+        // Поясняем, зачем нужно разрешение: системный диалог сам этого не объясняет.
+        permissionFlowActive = true
+        MaterialAlertDialogBuilder(this)
+            .setTitle(permissionDialogTitle(step))
+            .setMessage(permissionDialogMessage(step, snapshot))
+            .setNegativeButton("Позже") { _, _ ->
+                // Пользователь может отложить мастер; баннер и блокировка действий остаются.
+                permissionFlowActive = false
+            }
+            .setOnCancelListener {
+                permissionFlowActive = false
+            }
+            .setPositiveButton(permissionDialogPositiveLabel(step)) { _, _ ->
+                permissionFlowActive = false
+                launchPermissionStep(step)
+            }
+            .show()
+    }
+
+    /** Заголовок пояснения для конкретного шага мастера. */
+    private fun permissionDialogTitle(step: AppPermissions.Step): String = when (step) {
+        AppPermissions.Step.RUNTIME -> "Разрешения Android"
+        AppPermissions.Step.EXACT_ALARMS -> "Точный запуск расписания"
+        AppPermissions.Step.BATTERY_OPTIMIZATION -> "Работа в фоне"
+        AppPermissions.Step.LOCATION_SERVICES -> "Включите геолокацию"
+    }
+
+    /** Текст пояснения: что именно просим и зачем это приложению. */
+    private fun permissionDialogMessage(
+        step: AppPermissions.Step,
+        snapshot: AppPermissions.Snapshot,
+    ): String = when (step) {
+        AppPermissions.Step.RUNTIME -> {
+            // Показываем только те runtime-разрешения, которых реально не хватает на этом API.
+            val items = AppPermissions.runtimeDescriptions(snapshot)
+            "Для корректной работы приложению нужны:\n" +
+                items.joinToString("\n") { "• $it" } +
+                "\n\nПриложение использует геолокацию только для Wi-Fi и никуда её не передаёт. " +
+                "В системных запросах выберите «При использовании» и «Точно»."
+        }
+        AppPermissions.Step.EXACT_ALARMS ->
+            "Android 12+ требует отдельное разрешение «Будильники и напоминания», чтобы " +
+                "запускать расписание точно в 06:00 и 22:00. Без него система может задержать запуск. " +
+                "На следующем экране включите разрешение для приложения."
+        AppPermissions.Step.BATTERY_OPTIMIZATION ->
+            "Экономия батареи может откладывать фоновые действия расписания. " +
+                "На следующем экране разрешите приложению работу в фоне " +
+                "(на разных прошивках пункт называется «Не ограничивать» или похоже)."
+        AppPermissions.Step.LOCATION_SERVICES ->
+            "Для поиска Wi-Fi сетей в Android должна быть включена геолокация. " +
+                "Приложение не определяет ваше местоположение и никуда его не передаёт."
+    }
+
+    /** Подпись основной кнопки диалога: для системных экранов понятнее «Открыть настройки». */
+    private fun permissionDialogPositiveLabel(step: AppPermissions.Step): String = when (step) {
+        AppPermissions.Step.RUNTIME -> "Продолжить"
+        AppPermissions.Step.EXACT_ALARMS,
+        AppPermissions.Step.BATTERY_OPTIMIZATION,
+        AppPermissions.Step.LOCATION_SERVICES -> "Открыть настройки"
+    }
+
+    /**
+     * Открывает системный запрос или экран для выбранного шага.
+     * Перед запуском запоминаем шаг, чтобы после возврата проверить именно его результат.
+     */
+    private fun launchPermissionStep(step: AppPermissions.Step) {
+        if (waitingForPermissionResult) return
+        when (step) {
+            AppPermissions.Step.RUNTIME -> {
+                // Запрашиваем все недостающие runtime-разрешения за один системный цикл.
+                val permissions = AppPermissions.missingRuntimePermissions(
+                    AppPermissions.snapshot(this)
+                )
+                if (permissions.isEmpty()) {
+                    // Пользователь уже выдал всё, пока открыт диалог: сразу переходим дальше.
+                    onPermissionAttemptFinished(step)
+                    return
+                }
+                currentPermissionStep = step
+                waitingForPermissionResult = true
+                runtimePermissionLauncher.launch(permissions.toTypedArray())
+            }
+            AppPermissions.Step.EXACT_ALARMS -> {
+                // Прямой экран разрешения точных будильников; при отсутствии — карточка приложения.
+                launchSettingsStep(
+                    step,
                     Intent(
                         Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                         Uri.parse("package:$packageName"),
-                    )
+                    ),
+                    appDetailsIntent(),
+                    Intent(Settings.ACTION_SETTINGS),
                 )
-                return
-            } catch (_: Exception) {
-                openAppDetailsSettings()
-                return
             }
-        }
-        if (!ScheduleManager.isIgnoringBatteryOptimizations(this)) {
-            try {
-                startActivity(
+            AppPermissions.Step.BATTERY_OPTIMIZATION -> {
+                // Сначала системный запрос исключения из оптимизации, затем общий список и карточка.
+                launchSettingsStep(
+                    step,
                     Intent(
                         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                         Uri.parse("package:$packageName"),
-                    )
+                    ),
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                    appDetailsIntent(),
+                    Intent(Settings.ACTION_SETTINGS),
                 )
-                return
-            } catch (_: Exception) {
-                try {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    return
-                } catch (_: Exception) {
-                    openAppDetailsSettings()
-                }
+            }
+            AppPermissions.Step.LOCATION_SERVICES -> {
+                // Системный переключатель геолокации; запасной вариант — карточка приложения.
+                launchSettingsStep(
+                    step,
+                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                    appDetailsIntent(),
+                    Intent(Settings.ACTION_SETTINGS),
+                )
             }
         }
     }
 
-    /** Открывает карточку приложения в системных настройках. */
-    private fun openAppDetailsSettings() {
-        runCatching {
-            startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$packageName"),
-                )
-            )
+    /**
+     * Пытается открыть первый доступный системный экран из цепочки запасных вариантов.
+     * Некоторые прошивки не имеют части ACTION-констант, поэтому перебираем безопасно.
+     */
+    private fun launchSettingsStep(step: AppPermissions.Step, vararg intents: Intent) {
+        currentPermissionStep = step
+        for (intent in intents) {
+            try {
+                waitingForPermissionResult = true
+                permissionSettingsLauncher.launch(intent)
+                return
+            } catch (_: Exception) {
+                // Этот экран недоступен на устройстве — пробуем следующий вариант.
+                waitingForPermissionResult = false
+            }
+        }
+        // Ни один системный экран не открылся: сбрасываем ожидание и показываем баннер.
+        currentPermissionStep = null
+        Toast.makeText(
+            this,
+            "Не удалось открыть системные настройки. Откройте настройки приложения вручную.",
+            Toast.LENGTH_LONG,
+        ).show()
+        renderPermissionGate()
+    }
+
+    /** Intent карточки приложения в системных настройках — запасной путь для любого шага. */
+    private fun appDetailsIntent(): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName"),
+        )
+
+    /**
+     * Обрабатывает возврат после системного запроса/экрана: проверяет, выполнен ли шаг.
+     * Если да — сразу предлагает следующий; если нет — показывает понятный диалог с
+     * возможностью повторить или открыть настройки приложения.
+     */
+    private fun onPermissionAttemptFinished(step: AppPermissions.Step) {
+        renderPermissionGate()
+        val snapshot = AppPermissions.snapshot(this)
+        val missing = AppPermissions.missingSteps(snapshot)
+        if (missing.isEmpty()) {
+            // Все доступы получены: сообщаем и больше не показываем баннер.
+            DiagHooks.event("permissions_complete")
+            renderPermissionGate()
+            Toast.makeText(this, "Все необходимые разрешения выданы", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (step in missing) {
+            // Шаг всё ещё не выполнен: не открываем экран повторно без выбора пользователя.
+            showPermissionNotGrantedDialog(step, snapshot)
+        } else {
+            // Шаг выполнен, но остались другие — продолжаем мастер со следующего.
+            startPermissionFlow()
         }
     }
 
-    /** Запрашивает разрешение на уведомления (Android 13+) при добавлении расписания. */
-    private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    /**
+     * Диалог после отказа или возврата с невыполненным шагом.
+     * Для runtime-разрешений предлагает «Повторить», только если система ещё показывает
+     * запрос; при постоянном отказе ведёт в карточку приложения.
+     */
+    private fun showPermissionNotGrantedDialog(
+        step: AppPermissions.Step,
+        snapshot: AppPermissions.Snapshot,
+    ) {
+        val title = "Разрешение не выдано"
+        val message = when (step) {
+            AppPermissions.Step.RUNTIME -> {
+                val items = AppPermissions.runtimeDescriptions(snapshot)
+                "Не выданы разрешения:\n" +
+                    items.joinToString("\n") { "• $it" } +
+                    "\n\nБез них список Wi-Fi и уведомления о ходе операций работать не будут."
+            }
+            AppPermissions.Step.EXACT_ALARMS ->
+                "Точные будильники не разрешены: Android может задержать запуск расписания в 06:00 или 22:00."
+            AppPermissions.Step.BATTERY_OPTIMIZATION ->
+                "Оптимизация батареи не отключена: Android может откладывать фоновые действия расписания."
+            AppPermissions.Step.LOCATION_SERVICES ->
+                "Геолокация выключена: Android не отдаёт список Wi-Fi сетей для выбора."
         }
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("Позже", null)
+        if (step == AppPermissions.Step.RUNTIME) {
+            // Система разрешит повторный запрос, только если пользователь не выбрал «Больше не спрашивать».
+            val canAskAgain = AppPermissions.missingRuntimePermissions(snapshot)
+                .any { shouldShowRequestPermissionRationale(it) }
+            if (canAskAgain) {
+                builder.setPositiveButton("Повторить") { _, _ -> launchPermissionStep(step) }
+                builder.setNeutralButton("Настройки приложения") { _, _ ->
+                    launchSettingsStep(step, appDetailsIntent(), Intent(Settings.ACTION_SETTINGS))
+                }
+            } else {
+                builder.setPositiveButton("Настройки приложения") { _, _ ->
+                    launchSettingsStep(step, appDetailsIntent(), Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        } else {
+            // Для специальных доступов и геолокации главная кнопка повторно открывает нужный экран.
+            builder.setPositiveButton("Повторить") { _, _ -> launchPermissionStep(step) }
+            if (step == AppPermissions.Step.EXACT_ALARMS ||
+                step == AppPermissions.Step.BATTERY_OPTIMIZATION
+            ) {
+                builder.setNeutralButton("Настройки приложения") { _, _ ->
+                    launchSettingsStep(step, appDetailsIntent(), Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        }
+        builder.show()
+    }
+
+    /**
+     * Не пускает ручные действия и добавление расписания, пока не выданы все разрешения.
+     * Возвращает true, если можно продолжать; иначе показывает пояснение и запускает мастер.
+     */
+    private fun ensurePermissionsForUse(): Boolean {
+        if (AppPermissions.isComplete(this)) return true
+        val labels = AppPermissions.missingLabels(AppPermissions.snapshot(this))
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Сначала разрешите необходимое")
+            .setMessage(
+                "Перед использованием приложения нужно выдать разрешения:\n" +
+                    labels.joinToString("\n") { "• $it" } +
+                    "\n\nНажмите «Продолжить настройку», чтобы пройти системные шаги."
+            )
+            .setNegativeButton("Позже", null)
+            .setPositiveButton("Продолжить настройку") { _, _ -> startPermissionFlow() }
+            .show()
+        return false
     }
 
     /** Диалог добавления действия расписания (повторяет прежний UX без изменений). */
     private fun showAddScheduleDialog() {
+        // Расписание — тоже использование приложения: без всех разрешений не открываем диалог.
+        if (!ensurePermissionsForUse()) return
         // Разметка диалога и ссылки на элементы управления.
         val view = layoutInflater.inflate(R.layout.dialog_schedule_action, null)
         val rgOperation = view.findViewById<RadioGroup>(R.id.rgOperation)
@@ -586,10 +848,14 @@ class MainActivity : AppCompatActivity() {
                         "Добавлено: ${ScheduleTime.describeAction(created)}",
                         Toast.LENGTH_SHORT,
                     ).show()
-                    maybeRequestNotificationPermission()
                 }
             }
         }
         dialog.show()
+    }
+
+    private companion object {
+        /** Ключ сохранения факта автоматического показа мастера при пересоздании Activity. */
+        const val KEY_PERMISSION_PROMPTED = "permission_auto_prompted"
     }
 }

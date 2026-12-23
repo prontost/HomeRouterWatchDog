@@ -84,10 +84,11 @@ android {
         applicationId = "ru.pront.routercontrol"
         minSdk = 26
         targetSdk = 34
-        // Версия 2.2.0 — раздельные release (production, без отладки) и debug (с отладкой).
+        // Версия 2.2.1 — раздельные release (production, без отладки) и debug (с отладкой);
+        // добавлен обязательный мастер недостающих разрешений перед первым использованием.
         // versionCode задаётся вручную; автообновление и внутренний контроль версий не внедряются.
-        versionCode = 13
-        versionName = "2.2.0"
+        versionCode = 14
+        versionName = "2.2.1"
     }
 
     signingConfigs {
